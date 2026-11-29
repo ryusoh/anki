@@ -1,19 +1,51 @@
+from __future__ import annotations
+
 import re
+from typing import Callable
+
+_STRIP_BLOCK_RE = re.compile(r'<(rt|rp|style|script)[^>]*>.*?</\1>', re.IGNORECASE | re.DOTALL)
+_STRIP_TAG_RE = re.compile(r'<[^>]+>')
+_STRIP_SOUND_RE = re.compile(r'\[sound:[^]]+\]')
+_QUERY_PART_RE = re.compile(r'[a-zA-Z0-9_-]+:"(?:[^"\\]|\\.)*"|[^"\s]+|"(?:[^"\\]|\\.)*"')
+_FIELD_PART_RE = re.compile(r'^([^:]+):(.*)$')
 
 
 def strip_html(text: str) -> str:
     """Very basic HTML stripping for scoring purposes."""
-    # Strip <rt>, <rp>, <style>, <script> tags and their contents
-    text = re.sub(r'<(rt|rp|style|script)[^>]*>.*?</\1>', '', text, flags=re.IGNORECASE | re.DOTALL)
-    # Remove all other HTML tags
-    text = re.sub(r'<[^>]+>', '', text)
-    # Remove Anki sound tags
-    text = re.sub(r'\[sound:[^]]+\]', '', text)
-    # Basic entity replacement
-    text = (
-        text.replace('&nbsp;', ' ').replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
-    )
+    if '<' in text:
+        # Strip <rt>, <rp>, <style>, <script> tags and their contents
+        text = _STRIP_BLOCK_RE.sub('', text)
+        # Remove all other HTML tags
+        text = _STRIP_TAG_RE.sub('', text)
+    if '[sound:' in text:
+        # Remove Anki sound tags
+        text = _STRIP_SOUND_RE.sub('', text)
+    if '&' in text:
+        # Basic entity replacement
+        text = (
+            text.replace('&nbsp;', ' ')
+            .replace('&lt;', '<')
+            .replace('&gt;', '>')
+            .replace('&amp;', '&')
+        )
     return text
+
+
+def _score_cleaned_text(
+    cleaned: str,
+    term: str,
+    word_re: re.Pattern[str],
+    is_single_word: bool | None,
+) -> tuple[int, bool | None]:
+    if term not in cleaned:
+        return 0, is_single_word
+    if cleaned == term:
+        return 4, is_single_word
+    if word_re.search(cleaned):
+        return 3, is_single_word
+    if is_single_word is None:
+        is_single_word = len(cleaned.split()) <= 1
+    return (2 if is_single_word else 1), is_single_word
 
 
 def score_front_match(text: str, term: str) -> int:
@@ -25,28 +57,44 @@ def score_front_match(text: str, term: str) -> int:
     1: Substring match (multiple words)
     0: No match
     """
-    text = strip_html(text).lower().strip()
     term = term.lower().strip()
-
     if not term:
         return 0
 
-    if text == term:
+    cleaned = strip_html(text).lower().strip()
+    if term not in cleaned:
+        return 0
+    if cleaned == term:
         return 4
-
-    # Word match
-    # Use re.escape for term to handle special characters
-    if re.search(r'\b' + re.escape(term) + r'\b', text):
+    if re.search(r'\b' + re.escape(term) + r'\b', cleaned):
         return 3
+    if len(cleaned.split()) <= 1:
+        return 2
+    return 1
 
-    # Substring match
-    if term in text:
-        # Check if text is a single word
-        if len(text.split()) <= 1:
-            return 2
-        return 1
 
-    return 0
+def make_front_scorer(terms: list[str]) -> Callable[[str], int]:
+    """Compile a reusable Front-field scorer that strips HTML once and precompiles regexes."""
+    compiled = tuple(
+        (clean, re.compile(r'\b' + re.escape(clean) + r'\b'))
+        for raw in terms
+        if (clean := raw.lower().strip())
+    )
+    if not compiled:
+        return lambda _text: 0
+
+    def _score(raw_text: str) -> int:
+        if not raw_text:
+            return 0
+        cleaned = strip_html(raw_text).lower().strip()
+        total = 0
+        is_single_word: bool | None = None
+        for term, word_re in compiled:
+            pts, is_single_word = _score_cleaned_text(cleaned, term, word_re, is_single_word)
+            total += pts
+        return total
+
+    return _score
 
 
 def _extract_term_from_field(field: str, value: str) -> str:
@@ -80,9 +128,9 @@ def extract_terms(query: str) -> list[str]:
         return []
 
     terms = []
-    for match in re.finditer(r'[a-zA-Z0-9_-]+:"(?:[^"\\]|\\.)*"|[^"\s]+|"(?:[^"\\]|\\.)*"', query):
+    for match in _QUERY_PART_RE.finditer(query):
         part = match.group(0)
-        field_match = re.match(r'^([^:]+):(.*)$', part)
+        field_match = _FIELD_PART_RE.match(part)
 
         if field_match:
             term = _extract_term_from_field(*field_match.groups())

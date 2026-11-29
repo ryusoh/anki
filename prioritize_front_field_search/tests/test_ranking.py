@@ -51,3 +51,30 @@ def test_extract_terms():
     assert extract_terms('apple OR banana') == ["apple", "banana"]
     assert extract_terms('Front:*tiff*') == ["tiff"]  # Should remove wildcards
     assert extract_terms('Front:tiff') == ["tiff"]
+
+
+def test_make_front_scorer_matches_score_front_match():
+    from search import make_front_scorer
+
+    cases = [
+        ("tiff", ["tiff"]),
+        ("blow up a tiff", ["tiff"]),
+        ("stiff", ["tiff"]),
+        ("working stiff", ["tiff"]),
+        ("apple", ["tiff"]),
+        ("<h3><ruby>連<rt>つ</rt></ruby>れ</h3>", ["連れ"]),
+        ("te&nbsp;st[sound:a.mp3]", ["te st"]),
+        ("hello world", ["hello", "world", "   "]),
+        ("<b>alpha</b> beta", ["alpha", "gamma"]),
+    ]
+    for text, terms in cases:
+        scorer = make_front_scorer(terms)
+        expected = sum(score_front_match(text, t) for t in terms)
+        assert scorer(text) == expected, f"Mismatch for {text!r}, {terms!r}"
+
+
+def test_make_front_scorer_empty_terms():
+    from search import make_front_scorer
+
+    scorer = make_front_scorer(["", "   "])
+    assert scorer("anything") == 0

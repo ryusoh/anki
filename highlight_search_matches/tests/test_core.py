@@ -98,3 +98,30 @@ def test_note_has_real_match_keeps_media_filenames():
     # for "bsp" legitimately matches <img src="bsp.jpg"> — don't drop it.
     assert note_has_real_match(['<img src="bsp.jpg">'], ["bsp"]) is True
     assert note_has_real_match(["[sound:bsp.mp3]"], ["bsp"]) is True
+
+
+def test_note_has_real_match_edge_cases():
+    # Leading wrapper tags followed by visible text
+    assert note_has_real_match(['<div class="x"><span>hello world</span></div>'], ["hello"]) is True
+    # Term split across inline tags stays visible
+    assert note_has_real_match(["<b>b</b>sp&nbsp;"], ["bsp"]) is True
+    # Numeric HTML entity decoding to ASCII letters must still match
+    assert note_has_real_match(["&#98;sp"], ["bsp"]) is True
+    # Unclosed '<' in field 0 must not swallow field 1 text
+    assert note_has_real_match(["a < b", "bsp > c"], ["bsp"]) is True
+    # Bare ampersand near match does not suppress visible match
+    assert note_has_real_match(["A & B bsp"], ["bsp"]) is True
+    # Multiple terms where one contains HTML meta characters
+    assert note_has_real_match(["a&amp;b"], ["a&b", "missing"]) is True
+    # Plain field without any HTML tags or entities
+    assert note_has_real_match(["plain visible text"], ["visible"]) is True
+    assert note_has_real_match(["plain visible text"], ["absent"]) is False
+
+
+def test_make_real_match_checker_matches_raw_fields():
+    from highlight_search_matches.core import make_real_match_checker
+
+    checker = make_real_match_checker(["BSP"])
+    assert checker("front&nbsp;\x1fback has BSP") is True
+    assert checker("front&nbsp;\x1f<div>&nbsp;</div>") is False
+    assert checker("a < b\x1fbsp > c") is True

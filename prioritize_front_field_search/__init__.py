@@ -1,19 +1,81 @@
 # Add-on initialization
+from __future__ import annotations
 
 import logging
 import traceback
 
-from .search import extract_terms, score_front_match
+from .search import extract_terms, make_front_scorer, score_front_match
+
+_CHUNK_SIZE = 900
+_FIRST_FIELD_SQL = (
+    "case when instr({col}, char(31)) > 0 then substr({col}, 1, instr({col}, char(31)) - 1) "
+    "else {col} end"
+)
+
+
+def _all_models_front_at_zero(col) -> bool:
+    """True when every notetype in the collection places 'Front' (or default) at ord 0."""
+    models_mgr = getattr(col, "models", None)
+    if models_mgr is None or not hasattr(models_mgr, "all"):
+        return False
+    models = models_mgr.all()
+    if not isinstance(models, list) or not models:
+        return False
+    for model in models:
+        if not isinstance(model, dict):
+            return False
+        for fld in model.get("flds", ()):
+            if fld.get("name") == "Front":
+                if fld.get("ord", 0) != 0:
+                    return False
+                break
+    return True
+
+
+def _fetch_first_fields_fast(col, all_sorted_ids, is_notes_mode):
+    """Fetch only field 0 in SQL, avoiding transferring full note HTML bodies."""
+    note_data = {}
+    if is_notes_mode:
+        expr = _FIRST_FIELD_SQL.format(col="flds")
+        sql_tmpl = f"select id, {expr} from notes where id in ({{ids}})"
+    else:
+        expr = _FIRST_FIELD_SQL.format(col="n.flds")
+        sql_tmpl = (
+            f"select c.id, {expr} from cards c join notes n on c.nid = n.id "
+            f"where c.id in ({{ids}})"
+        )
+
+    for i in range(0, len(all_sorted_ids), _CHUNK_SIZE):
+        chunk = all_sorted_ids[i : i + _CHUNK_SIZE]
+        id_list = ",".join(str(int(item_id)) for item_id in chunk)
+        for item_id, front in col.db.all(sql_tmpl.format(ids=id_list)):
+            note_data[item_id] = front
+    return note_data
+
+
+def _front_index_for_model(col, mid, model_cache):
+    if mid not in model_cache:
+        model = col.models.get(mid)
+        idx = 0
+        if model:
+            for fld in model['flds']:
+                if fld['name'] == "Front":
+                    idx = fld['ord']
+                    break
+        model_cache[mid] = idx
+    return model_cache[mid]
 
 
 def _fetch_front_fields(col, all_sorted_ids, is_notes_mode):
+    if _all_models_front_at_zero(col):
+        return _fetch_first_fields_fast(col, all_sorted_ids, is_notes_mode)
+
     note_data = {}
     model_cache = {}
-    chunk_size = 900
 
-    for i in range(0, len(all_sorted_ids), chunk_size):
-        chunk = all_sorted_ids[i : i + chunk_size]
-        id_list = ",".join(map(str, chunk))
+    for i in range(0, len(all_sorted_ids), _CHUNK_SIZE):
+        chunk = all_sorted_ids[i : i + _CHUNK_SIZE]
+        id_list = ",".join(str(int(item_id)) for item_id in chunk)
 
         if is_notes_mode:
             rows = col.db.all(f"select id, mid, flds from notes where id in ({id_list})")
@@ -23,17 +85,7 @@ def _fetch_front_fields(col, all_sorted_ids, is_notes_mode):
             )
 
         for item_id, mid, flds in rows:
-            if mid not in model_cache:
-                model_cache[mid] = col.models.get(mid)
-            model = model_cache[mid]
-
-            idx = 0
-            if model:
-                for f in model['flds']:
-                    if f['name'] == "Front":
-                        idx = f['ord']
-                        break
-
+            idx = _front_index_for_model(col, mid, model_cache)
             flds_list = flds.split('\x1f')
             if idx < len(flds_list):
                 note_data[item_id] = flds_list[idx]
@@ -73,13 +125,18 @@ def on_browser_did_search(search_context):
         # Fetch Front field data for all initially matched items
         note_data = _fetch_front_fields(col, all_sorted_ids, is_notes_mode)
 
+        scorer = make_front_scorer(terms)
+        score_cache: dict[str, int] = {}
         tier_1 = []
         tier_2 = []
         score_map = {}
 
         for item_id in all_sorted_ids:
             front_text = note_data.get(item_id, "")
-            score = sum(score_front_match(front_text, term) for term in terms)
+            score = score_cache.get(front_text)
+            if score is None:
+                score = scorer(front_text)
+                score_cache[front_text] = score
             if score > 0:
                 tier_1.append(item_id)
                 score_map[item_id] = score

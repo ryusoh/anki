@@ -147,19 +147,11 @@ def test_on_browser_did_search_filter_notes_mode(monkeypatch):
     context.ids = [1, 2, 3]
     context.search = "bsp"
     context.browser.table.is_notes_mode.return_value = True
-
-    note1 = MockNote(1, ["apple pie bsp"])
-    note2 = MockNote(2, ["&nbsp;"])
-
-    def mock_get_note(item_id):
-        if item_id == 1:
-            return note1
-        elif item_id == 2:
-            return note2
-        elif item_id == 3:
-            return note1
-
-    context.browser.col.get_note = mock_get_note
+    context.browser.col.db.all.return_value = [
+        (1, "apple pie bsp"),
+        (2, "&nbsp;"),
+        (3, "apple pie bsp"),
+    ]
 
     on_browser_did_search_filter(context)
     assert context.ids == [1, 3]
@@ -170,13 +162,10 @@ def test_on_browser_did_search_filter_cards_mode_all_kept(monkeypatch):
     context.ids = [1]
     context.search = "bsp"
     context.browser.table.is_notes_mode.return_value = False
-
-    note1 = MockNote(1, ["apple pie bsp"])
-
-    def mock_get_card(item_id):
-        return MockCard(note1)
-
-    context.browser.col.get_card = mock_get_card
+    context.browser.col.db.all.side_effect = [
+        [(1, 10)],
+        [(10, "apple pie bsp")],
+    ]
 
     on_browser_did_search_filter(context)
     assert context.ids == [1]

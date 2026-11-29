@@ -112,6 +112,21 @@ def test_injected_js_skips_html_entities():
     assert "if (match[1]) continue;" in script
 
 
+def test_injected_js_stops_retrying_once_applied_and_dedups_style():
+    editor = MagicMock()
+    editor.parentWindow.form.searchEdit.currentText.return_value = "BSP"
+
+    with patch(
+        'highlight_search_matches.editor_integration.isinstance', return_value=True, create=True
+    ):
+        editor_int.on_editor_did_load_note(editor)
+
+    script = editor.web.eval.call_args[0][0]
+    assert "clearTimeout(window.__hsmTimer)" in script
+    assert "if (applyHighlights()) return;" in script
+    assert "document.getElementById('hsm-style')" in script
+
+
 def test_init_editor():
     with (
         patch('highlight_search_matches.editor_integration.browser_did_search', MagicMock()) as b,

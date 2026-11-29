@@ -45,6 +45,12 @@ def on_editor_did_load_note(editor: Editor) -> None:
     const terms = {terms_json};
     if (!terms || terms.length === 0) return;
     
+    // Cancel any in-flight retry loop from a previously selected note
+    if (window.__hsmTimer) {{
+        clearTimeout(window.__hsmTimer);
+        window.__hsmTimer = null;
+    }}
+
     // Remove existing highlights
     if (CSS.highlights && CSS.highlights.has('hsm')) {{
         CSS.highlights.delete('hsm');
@@ -79,7 +85,7 @@ def on_editor_did_load_note(editor: Editor) -> None:
     function applyHighlights() {{
         if (!CSS.highlights) {{
             console.log('[hsm] CSS Highlights not supported');
-            return;
+            return true;
         }}
         
         const allRanges = [];
@@ -92,24 +98,29 @@ def on_editor_did_load_note(editor: Editor) -> None:
             const highlight = new Highlight(...allRanges);
             CSS.highlights.set('hsm', highlight);
             
-            const style = document.createElement('style');
-            style.id = 'hsm-style';
-            style.textContent = '::highlight(hsm) {{ background-color: rgba(0, 188, 212, 0.3); border-bottom: 2px solid #00bcd4; }}';
-            document.head.appendChild(style);
+            if (!document.getElementById('hsm-style')) {{
+                const style = document.createElement('style');
+                style.id = 'hsm-style';
+                style.textContent = '::highlight(hsm) {{ background-color: rgba(0, 188, 212, 0.3); border-bottom: 2px solid #00bcd4; }}';
+                document.head.appendChild(style);
+            }}
             console.log('[hsm] Applied', allRanges.length, 'highlights');
+            return true;
         }}
+        return false;
     }}
     
-    // Try multiple times as Svelte renders asynchronously
+    // Retry until Svelte finishes rendering the note fields, then stop
     let attempts = 0;
     const tryHighlight = () => {{
-        applyHighlights();
+        window.__hsmTimer = null;
+        if (applyHighlights()) return;
         if (attempts < 10) {{
             attempts++;
-            setTimeout(tryHighlight, 200);
+            window.__hsmTimer = setTimeout(tryHighlight, 200);
         }}
     }};
-    setTimeout(tryHighlight, 100);
+    window.__hsmTimer = setTimeout(tryHighlight, 100);
 }})();
 """
     try:

@@ -181,3 +181,81 @@ def test_fetch_front_fields_cached_model(mock_aqt):
     assert result[2] == "field2"
     # col.models.get should only be called once due to cache
     col.models.get.assert_called_once_with(2)
+
+
+def test_fetch_front_fields_fast_sql_when_all_models_front_at_zero(mock_aqt):
+    col = MagicMock()
+    col.models.all.return_value = [
+        {'id': 10, 'flds': [{'name': 'Front', 'ord': 0}, {'name': 'Back', 'ord': 1}]},
+        {'id': 20, 'flds': [{'name': 'Text', 'ord': 0}]},
+    ]
+    col.db.all.return_value = [(1, "front_only"), (2, "other_front")]
+
+    result = mock_aqt._fetch_front_fields(col, [1, 2], True)
+    assert result == {1: "front_only", 2: "other_front"}
+    sql = col.db.all.call_args[0][0].lower()
+    assert "substr(" in sql
+    assert not col.models.get.called
+
+
+def test_fetch_front_fields_fast_sql_cards_mode(mock_aqt):
+    col = MagicMock()
+    col.models.all.return_value = [
+        {'id': 10, 'flds': [{'name': 'Front', 'ord': 0}, {'name': 'Back', 'ord': 1}]},
+    ]
+    col.db.all.return_value = [(101, "front_a"), (102, "front_a")]
+
+    result = mock_aqt._fetch_front_fields(col, [101, 102], False)
+    assert result == {101: "front_a", 102: "front_a"}
+    sql = col.db.all.call_args[0][0].lower()
+    assert "substr(" in sql
+    assert "from cards c join notes n" in sql
+
+
+def test_fetch_front_fields_falls_back_when_any_model_has_front_nonzero(mock_aqt):
+    col = MagicMock()
+    col.models.all.return_value = [
+        {'id': 10, 'flds': [{'name': 'Front', 'ord': 0}]},
+        {'id': 20, 'flds': [{'name': 'Back', 'ord': 0}, {'name': 'Front', 'ord': 1}]},
+    ]
+    col.db.all.return_value = [(1, 20, "back_val\x1ffront_val")]
+    col.models.get.return_value = {
+        'id': 20,
+        'flds': [{'name': 'Back', 'ord': 0}, {'name': 'Front', 'ord': 1}],
+    }
+
+    result = mock_aqt._fetch_front_fields(col, [1], True)
+    assert result == {1: "front_val"}
+    sql = col.db.all.call_args[0][0].lower()
+    assert "substr(" not in sql
+
+
+def test_on_browser_did_search_deduplicates_duplicate_front_texts(mock_aqt, monkeypatch):
+    search_context = MagicMock()
+    search_context.search = "match"
+    search_context.ids = [101, 102, 103]
+    search_context.browser.table.is_notes_mode.return_value = False
+
+    col = MagicMock()
+    col.models.all.return_value = [{'id': 10, 'flds': [{'name': 'Front', 'ord': 0}]}]
+    # Cards 101 and 102 share the exact same Front text
+    col.db.all.return_value = [(101, "other"), (102, "match"), (103, "match")]
+    search_context.browser.col = col
+
+    calls = []
+    real_make = mock_aqt.make_front_scorer
+
+    def counting_make(terms):
+        fn = real_make(terms)
+
+        def wrapped(text):
+            calls.append(text)
+            return fn(text)
+
+        return wrapped
+
+    monkeypatch.setattr(mock_aqt, "make_front_scorer", counting_make)
+    mock_aqt.on_browser_did_search(search_context)
+    assert search_context.ids == [102, 103, 101]
+    # "match" should be scored only once despite appearing on two cards
+    assert calls.count("match") == 1
