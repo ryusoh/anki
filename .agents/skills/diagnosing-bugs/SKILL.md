@@ -27,6 +27,16 @@ worst bugs are silent wrong output, not errors.
   drop mocks; patch it to `ThreadPoolExecutor`.
 - **Bare `coverage`** resolves to the repo-root `coverage/` directory — invoke
   `python3 -m coverage`.
+- **Offline SQLite on `collection.anki2`** fails with `no such collation
+sequence: unicase` under raw `sqlite3.connect` — use
+  `tools/query_collection.py` (`connect_snapshot`, which copies WAL sidecars
+  and registers `unicase`).
+- **Live Anki quit/hang bugs:** `AnkiQt.closeEvent` calls `event.ignore()`
+  before running `profile_will_close` → `aqt.dialogs.closeAll` →
+  `_unloadCollection`; check `backups/` timestamps to see whether teardown
+  reached `_unloadCollection`, and capture live stacks with
+  `sample "$(pgrep -x anki)" 2` or stderr from launching
+  `/Applications/Anki.app/Contents/MacOS/anki` in Terminal.
 
 ## Phase 1 — Build a red-capable loop (most of the effort goes here)
 

@@ -183,11 +183,17 @@ What real fields look like (each of these was found in production cards, and
   `field:value` comparisons strip HTML (via
   `strip_html_preserving_media_filenames`, which keeps `<img src="...">`
   filenames searchable). An addon cannot change what core search returns, but
-  it can prune false positives afterwards: `browser_did_search` fires after
-  `context.ids` is populated and before the table consumes it, so reassigning
-  `context.ids` filters the result rows. `highlight_search_matches/`
-  implements this (see `note_has_real_match` in its `core.py` and the
-  conservative skip rules in its `anki_integration.py`).
+  it can prune or reorder results afterwards: `browser_did_search` fires
+  **synchronously on the Qt UI thread** inside `TableModel._search_inner`
+  after `context.ids` is populated and before the table consumes it, so
+  reassigning `context.ids` updates the result rows. Because
+  `col.get_card(id).note()` triggers three Rust FFI + protobuf + notetype
+  calls per row, never loop `get_card()`/`get_note()` over `context.ids`
+  (enforced by `tests/test_browser_search_hooks.py`): batch with 900-ID
+  `col.db.all(...)` chunks, deduplicate sibling cards by `nid`, and project
+  only the needed column (e.g. SQL `substr` for field 0). See
+  `highlight_search_matches/anki_integration.py` and
+  `prioritize_front_field_search/__init__.py`.
 - **`[sound:]` resolves only inside `collection.media`.** A tag built from an
   add-on cache path renders but plays nothing (found 2026-07-31: AwesomeTTS
   single-click flow generated valid mp3s that were mute). Copy the file with
@@ -249,8 +255,12 @@ curl -sL https://raw.githubusercontent.com/ankitects/anki/<version>/qt/aqt/brows
 
 Useful landmarks: hook signatures live in `qt/tools/genhooks_gui.py`
 (`qt/aqt/gui_hooks.py` is a stub re-exporting the generated `_aqt.hooks`),
-browser `SearchContext` in `qt/aqt/browser/table/__init__.py`, search SQL
-compilation in `rslib/src/search/sqlwriter.rs`. Verify a hook's dataclass
+browser `SearchContext` in `qt/aqt/browser/table/__init__.py`, synchronous
+search execution (`_search_inner` / `browser_did_search`) in
+`qt/aqt/browser/table/model.py`, quit/teardown flow (`closeEvent` /
+`unloadProfile` / `cleanupAndExit`) in `qt/aqt/main.py` and
+`qt/aqt/__init__.py` (`DialogManager.closeAll`), and search SQL compilation in
+`rslib/src/search/sqlwriter.rs`. Verify a hook's dataclass
 fields against the user's installed version before building on them — the
 repo's `conftest.py` mocks `aqt`, so tests will happily pass against an API
 that doesn't exist. (The duplicate-check pipeline and modern collection
