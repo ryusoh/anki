@@ -15,6 +15,12 @@ class WindowDragFilter(QObject):
         if event.type() == QEvent.Type.MouseButtonPress:
             try:
                 if event.button() == Qt.MouseButton.LeftButton:
+                    if not mw or not mw.isActiveWindow():
+                        return False
+                    window_fn = getattr(obj, "window", None)
+                    if callable(window_fn) and window_fn() is not mw:
+                        return False
+
                     global_pos = event.globalPosition().toPoint()
                     win_pos = mw.mapFromGlobal(global_pos)
 

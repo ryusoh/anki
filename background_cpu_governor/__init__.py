@@ -17,13 +17,14 @@ from .core import (
 )
 
 try:
-    from aqt.qt import QAction, QApplication, QEvent, QMenu, QObject  # type: ignore
+    from aqt.qt import QAction, QApplication, QEvent, QMenu, QObject, Qt  # type: ignore
 except Exception:  # pragma: no cover - fallback only when Qt stubs lack symbols
     QAction = None  # type: ignore
     QApplication = None  # type: ignore
     QEvent = None  # type: ignore
     QMenu = None  # type: ignore
     QObject = object  # type: ignore
+    Qt = None  # type: ignore
 
 addon_path = os.path.dirname(__file__)
 addon_dir_name = os.path.basename(addon_path)
@@ -32,6 +33,7 @@ _paused = False
 _web_exports_registered = False
 _governor_js_cache: str | None = None
 _event_filter_instance: Any = None
+_state_changed_handler: Any = None
 _toggle_action: Any = None
 
 
@@ -165,12 +167,15 @@ def broadcast_js(script: str) -> int:
 
 
 def set_app_paused(paused: bool) -> None:
-    """Update cached application pause state and notify active WebViews."""
+    """Update cached application pause state and notify active WebViews on transitions."""
     global _paused
-    config = get_config()
-    if paused and not (config["enabled"] and config["pause_on_app_deactivate"]):
+    target = bool(paused)
+    if target == _paused:
         return
-    _paused = bool(paused)
+    config = get_config()
+    if target and not (config["enabled"] and config["pause_on_app_deactivate"]):
+        return
+    _paused = target
     broadcast_js(build_set_paused_script(_paused))
 
 
@@ -194,34 +199,94 @@ def _event_type(name: str) -> Any:
     return getattr(QEvent, name, None)
 
 
+def _application_active_state() -> Any:
+    if Qt is None:
+        return None
+    state_enum = getattr(Qt, "ApplicationState", None)
+    if state_enum is not None and hasattr(state_enum, "ApplicationActive"):
+        return state_enum.ApplicationActive
+    return getattr(Qt, "ApplicationActive", None)
+
+
 class _AppFocusFilter(QObject):
-    """Qt application event filter pausing WebViews on deactivate and resuming on activate."""
+    """Fallback Qt event filter for environments without applicationStateChanged."""
+
+    def __init__(self, app: Any = None) -> None:
+        super().__init__()
+        self._app = app
+        self._deactivate_type = _event_type("ApplicationDeactivate")
+        self._activate_type = _event_type("ApplicationActivate")
 
     def eventFilter(self, obj: Any, event: Any) -> bool:  # noqa: N802
+        if self._app is not None and obj is not self._app:
+            return False
         ev_type = event.type() if hasattr(event, "type") else None
-        deactivate_type = _event_type("ApplicationDeactivate")
-        activate_type = _event_type("ApplicationActivate")
-        if deactivate_type is not None and ev_type == deactivate_type:
+        if self._deactivate_type is not None and ev_type == self._deactivate_type:
             set_app_paused(True)
-        elif activate_type is not None and ev_type == activate_type:
+        elif self._activate_type is not None and ev_type == self._activate_type:
             set_app_paused(False)
         return False
 
 
 def install_app_event_filter() -> bool:
-    """Install singleton application focus filter on QApplication.instance()."""
-    global _event_filter_instance
+    """Subscribe once to Qt application focus changes without per-event Python overhead."""
+    global _event_filter_instance, _state_changed_handler
     if QApplication is None:
         return False
     app = QApplication.instance()
-    if app is None or not callable(getattr(app, "installEventFilter", None)):
+    if app is None:
         return False
     if getattr(app, "_cpu_governor_filter_installed", False):
         return False
-    _event_filter_instance = _AppFocusFilter()
+
+    active_state = _application_active_state()
+    state_signal = getattr(app, "applicationStateChanged", None)
+    if (
+        active_state is not None
+        and state_signal is not None
+        and callable(getattr(state_signal, "connect", None))
+    ):
+
+        def _on_app_state_changed(state: Any) -> None:
+            set_app_paused(state != active_state)
+
+        _state_changed_handler = _on_app_state_changed
+        state_signal.connect(_state_changed_handler)
+        app._cpu_governor_filter_installed = True
+        return True
+
+    if not callable(getattr(app, "installEventFilter", None)):
+        return False
+    _event_filter_instance = _AppFocusFilter(app)
     app.installEventFilter(_event_filter_instance)
     app._cpu_governor_filter_installed = True
     return True
+
+
+def uninstall_app_event_filter() -> None:
+    """Detach focus signal or event filter from QApplication.instance()."""
+    global _event_filter_instance, _state_changed_handler
+    app = QApplication.instance() if QApplication is not None else None
+    if app is None:
+        return
+    if _state_changed_handler is not None:
+        state_signal = getattr(app, "applicationStateChanged", None)
+        disconnect = getattr(state_signal, "disconnect", None)
+        if callable(disconnect):
+            try:
+                disconnect(_state_changed_handler)
+            except Exception:
+                pass
+        _state_changed_handler = None
+    if _event_filter_instance is not None:
+        remove_filter = getattr(app, "removeEventFilter", None)
+        if callable(remove_filter):
+            try:
+                remove_filter(_event_filter_instance)
+            except Exception:
+                pass
+        _event_filter_instance = None
+    app._cpu_governor_filter_installed = False
 
 
 def show_status_dialog() -> str:
@@ -273,7 +338,9 @@ def _setup_tools_menu() -> None:
 
 
 def on_webview_will_set_content(web_content: Any, context: Any) -> None:
-    """Inject governor config and web/governor.js into every Anki WebView."""
+    """Inject governor config and web/governor.js into non-editor Anki WebViews."""
+    if context is not None and type(context).__name__ == "Editor":
+        return
     ensure_web_exports()
     config = get_config()
     web_content.head += f"<script>{build_config_script(config)}</script>"
@@ -283,7 +350,7 @@ def on_webview_will_set_content(web_content: Any, context: Any) -> None:
 
 
 def on_main_window_did_init() -> None:
-    """Initialize app-level focus filter, menu actions, and initial WebViews."""
+    """Initialize app-level focus listener, menu actions, and initial WebViews."""
     ensure_web_exports()
     install_app_event_filter()
     _setup_tools_menu()
@@ -293,5 +360,13 @@ def on_main_window_did_init() -> None:
         broadcast_js(f"{build_config_script(config)}\n{js_code}")
 
 
+def on_profile_will_close() -> None:
+    """Unpause governed WebViews and detach focus listener before profile teardown."""
+    uninstall_app_event_filter()
+    set_app_paused(False)
+
+
 gui_hooks.webview_will_set_content.append(on_webview_will_set_content)
 gui_hooks.main_window_did_init.append(on_main_window_did_init)
+if hasattr(gui_hooks, "profile_will_close"):
+    gui_hooks.profile_will_close.append(on_profile_will_close)

@@ -85,6 +85,7 @@ def loaded_governor():
     aqt_mock = MagicMock()
     aqt_mock.gui_hooks.webview_will_set_content = []
     aqt_mock.gui_hooks.main_window_did_init = []
+    aqt_mock.gui_hooks.profile_will_close = []
     mw_mock = MagicMock()
     mw_mock.addonManager.getConfig.return_value = None
     mw_mock.web = MagicMock()
@@ -105,6 +106,8 @@ def loaded_governor():
     qt_mock.QObject = _BaseQObject
     qt_mock.QEvent.Type.ApplicationDeactivate = 122
     qt_mock.QEvent.Type.ApplicationActivate = 121
+    qt_mock.Qt.ApplicationState.ApplicationActive = 4
+    qt_mock.Qt.ApplicationState.ApplicationInactive = 2
     app_mock = MagicMock()
     app_mock._cpu_governor_filter_installed = False
     app_mock.allWidgets.return_value = [mw_mock.web]
@@ -163,25 +166,110 @@ def test_collect_webviews_dedups_and_broadcasts_resiliently(loaded_governor) -> 
     assert sent == 4
 
 
-def test_event_filter_pauses_and_resumes_on_focus(loaded_governor) -> None:
-    mod, aqt_mock, _, app_mock = loaded_governor
+def test_application_state_changed_pauses_and_resumes_without_event_filter(
+    loaded_governor,
+) -> None:
+    mod, aqt_mock, qt_mock, app_mock = loaded_governor
     mod.on_main_window_did_init()
-    app_mock.installEventFilter.assert_called_once()
+    app_mock.applicationStateChanged.connect.assert_called_once()
+    app_mock.installEventFilter.assert_not_called()
     # Second call should be a no-op
     assert mod.install_app_event_filter() is False
 
+    handler = app_mock.applicationStateChanged.connect.call_args.args[0]
+    aqt_mock.mw.web.eval.reset_mock()
+
+    handler(qt_mock.Qt.ApplicationState.ApplicationInactive)
+    assert mod._paused is True
+    assert aqt_mock.mw.web.eval.call_count == 1
+    assert "setPaused(true)" in aqt_mock.mw.web.eval.call_args.args[0]
+
+    # Repeated inactive notifications must not re-scan or re-broadcast
+    handler(qt_mock.Qt.ApplicationState.ApplicationInactive)
+    assert aqt_mock.mw.web.eval.call_count == 1
+
+    handler(qt_mock.Qt.ApplicationState.ApplicationActive)
+    assert mod._paused is False
+    assert aqt_mock.mw.web.eval.call_count == 2
+    assert "setPaused(false)" in aqt_mock.mw.web.eval.call_args.args[0]
+
+
+def test_event_filter_fallback_ignores_child_widgets_and_dedups(loaded_governor) -> None:
+    mod, aqt_mock, _, app_mock = loaded_governor
+    app_mock.applicationStateChanged = None
+    mod.on_main_window_did_init()
+    app_mock.installEventFilter.assert_called_once()
+    assert mod.install_app_event_filter() is False
+
     filt = mod._event_filter_instance
+    aqt_mock.mw.web.eval.reset_mock()
+    child_widget = object()
+
     ev_deact = MagicMock()
     ev_deact.type.return_value = 122
+    # Qt broadcasts ApplicationDeactivate to every child widget — must ignore them
+    assert filt.eventFilter(child_widget, ev_deact) is False
+    assert mod._paused is False
+    assert aqt_mock.mw.web.eval.call_count == 0
+
     assert filt.eventFilter(app_mock, ev_deact) is False
     assert mod._paused is True
-    assert any("setPaused(true)" in call.args[0] for call in aqt_mock.mw.web.eval.call_args_list)
+    assert aqt_mock.mw.web.eval.call_count == 1
+    assert "setPaused(true)" in aqt_mock.mw.web.eval.call_args.args[0]
+
+    # Duplicate app deactivate must be a no-op
+    assert filt.eventFilter(app_mock, ev_deact) is False
+    assert aqt_mock.mw.web.eval.call_count == 1
 
     ev_act = MagicMock()
     ev_act.type.return_value = 121
+    assert filt.eventFilter(child_widget, ev_act) is False
+    assert mod._paused is True
+
     assert filt.eventFilter(app_mock, ev_act) is False
     assert mod._paused is False
-    assert any("setPaused(false)" in call.args[0] for call in aqt_mock.mw.web.eval.call_args_list)
+    assert aqt_mock.mw.web.eval.call_count == 2
+    assert "setPaused(false)" in aqt_mock.mw.web.eval.call_args.args[0]
+
+
+def test_set_app_paused_is_idempotent(loaded_governor) -> None:
+    mod, aqt_mock, _, _ = loaded_governor
+    # Already unpaused -> must not broadcast or scan widgets
+    mod.set_app_paused(False)
+    aqt_mock.mw.web.eval.assert_not_called()
+
+    mod.set_app_paused(True)
+    assert aqt_mock.mw.web.eval.call_count == 1
+    mod.set_app_paused(True)
+    assert aqt_mock.mw.web.eval.call_count == 1
+
+
+def test_skips_editor_webview_injection(loaded_governor) -> None:
+    mod, _, _, _ = loaded_governor
+
+    class Editor:
+        pass
+
+    web_content = MagicMock()
+    web_content.head = ""
+    web_content.js = []
+    mod.on_webview_will_set_content(web_content, Editor())
+    assert web_content.head == ""
+    assert web_content.js == []
+
+
+def test_profile_will_close_unpauses_and_disconnects(loaded_governor) -> None:
+    mod, aqt_mock, _, app_mock = loaded_governor
+    assert mod.on_profile_will_close in aqt_mock.gui_hooks.profile_will_close
+
+    mod.on_main_window_did_init()
+    mod.set_app_paused(True)
+    assert mod._paused is True
+
+    mod.on_profile_will_close()
+    assert mod._paused is False
+    app_mock.applicationStateChanged.disconnect.assert_called_once()
+    assert app_mock._cpu_governor_filter_installed is False
 
 
 def test_set_enabled_persists_and_status_dialog_shows(loaded_governor) -> None:
