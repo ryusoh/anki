@@ -1,4 +1,4 @@
-.PHONY: help fetch fetch-r2 verify-r2 check precommit precommit-fix fmt fmt-check sync-check lint lint-js lint-css lint-fix depcheck typecheck-js hooks \
+.PHONY: help fetch fetch-r2 verify-r2 check precommit precommit-fix fmt fmt-check sync-check lint lint-js lint-css lint-fix depcheck design-check typecheck-js hooks \
 	quality-py lint-py fmt-py fmt-py-check typecheck security-py install-dev coverage-rank verify mutate-py mutate-js \
 	complexity-py imports-py thinking-check bot-pr-check images
 
@@ -74,8 +74,9 @@ help:
 	@echo "                 MSG='msg' to commit and push after checks pass"
 	@echo "  fmt            Format code (Prettier)"
 	@echo "  fmt-check      Check formatting (dry-run)"
-	@echo "  lint           Run JS+CSS+Markdown linters (ESLint/Stylelint/markdownlint) + depcheck"
+	@echo "  lint           Run JS+CSS+Markdown linters (ESLint/Stylelint/markdownlint) + depcheck + design-check"
 	@echo "  depcheck       JS dependency-structure gate (dependency-cruiser, no cycles)"
+	@echo "  design-check   Validate DESIGN.md tokens and WCAG contrast"
 	@echo "  lint-fix       Auto-fix JS/CSS/Markdown lint issues"
 	@echo "  typecheck-js   JS strict type check (tsc --checkJs on whitelist)"
 	@echo "  quality-py     Python lint/format/type/security/complexity/imports (ruff/black/mypy/bandit/xenon/import-linter)"
@@ -788,7 +789,18 @@ sync-check:
 # Linting
 # -----------------------------------------------------------------------------
 
-lint: lint-js lint-css lint-md depcheck
+lint: lint-js lint-css lint-md depcheck design-check
+
+# Design-system gate (docs/lint-and-quality.md): validate DESIGN.md structure,
+# token references, and WCAG contrast. Hanging off `lint` puts it in VERIFY_GATE,
+# so CI (`make precommit SKIP=1`) executes it.
+design-check:
+	@echo "Validating DESIGN.md tokens and WCAG contrast..."
+	@if [ -x ./node_modules/.bin/designmd ]; then \
+		./node_modules/.bin/designmd lint DESIGN.md; \
+	else \
+		npx --yes @google/design.md lint DESIGN.md; \
+	fi
 
 # Dependency-structure gate (docs/lint-and-quality.md): no circular imports in
 # js/. Rules live in .dependency-cruiser.cjs; alias resolution (#js/, #ui/) in

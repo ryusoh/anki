@@ -69,6 +69,7 @@ configs, not in the `Makefile` scope.
 | Python security              | Bandit                    | `.bandit` (INI, via `--ini`)            | `PY_SRC`                                                               |
 | Python complexity            | xenon (radon)             | `Makefile` `complexity-py`              | `PY_ALL` (vendored excluded via `-e`)                                  |
 | JS dependency structure      | dependency-cruiser        | `.dependency-cruiser.cjs`               | `js/` (`js/vendor` excluded)                                           |
+| Design system                | `@google/design.md`       | `DESIGN.md`                             | `DESIGN.md` token refs & WCAG contrast (`make design-check`)           |
 | Python dependency structure  | import-linter (grimp)     | `pyproject.toml` `[tool.importlinter]`  | addon packages (`data/anki` excluded)                                  |
 
 `PY_SRC` / `PY_ALL` are defined in the `Makefile`: the addon source we maintain
@@ -78,7 +79,8 @@ configs, not in the `Makefile` scope.
 
 ```bash
 make install-dev          # one-time: pin'd ruff/black/mypy/bandit into a venv
-make lint                 # ESLint + Stylelint + markdownlint
+make lint                 # ESLint + Stylelint + markdownlint + depcheck + design-check
+make design-check         # validate DESIGN.md tokens & WCAG contrast
 make typecheck-js         # tsc --checkJs on the jsconfig.json whitelist
 make quality-py           # ruff + black --check + mypy + bandit
 make precommit SKIP=1     # the whole gate (what CI runs)

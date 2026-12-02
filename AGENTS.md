@@ -91,11 +91,13 @@ The user, other agents, and background sessions edit this tree concurrently.
 
 ## Visual changes
 
-Add-ons render into Anki's Qt WebView; unit tests cannot observe colour, glass
-refraction, spacing, or layout. Report objectively verifiable facts (DOM
-attribute, `aria-label`, passing test) and leave aesthetic judgment to the
-user. A PR whose payoff is visual is a draft marked "visual review required by
-a human."
+Read `DESIGN.md` before changing UI, CSS, Canvas/WebGL, or Qt WebView styling —
+it defines the web dashboard's dark-only palette, liquid-glass conventions, and
+the light/`nightMode` tokens for Anki add-ons. Add-ons render into Anki's Qt
+WebView; unit tests cannot observe colour, glass refraction, spacing, or layout.
+Report objectively verifiable facts (DOM attribute, `aria-label`, passing test)
+and leave aesthetic judgment to the user. A PR whose payoff is visual is a draft
+marked "visual review required by a human."
 
 ## Commits and PRs
 
@@ -119,8 +121,9 @@ a human."
 | All tests (JS c8 + per-addon pytest, coverage)                           | `make check`                           |
 | Python lint/format/type/security (ruff/black/mypy/bandit)                | `make quality-py`                      |
 | Auto-fix Python format                                                   | `make fmt-py`                          |
-| Lint (JS + CSS + Markdown + depcheck)                                    | `make lint`                            |
+| Lint (JS + CSS + Markdown + depcheck + design-check)                     | `make lint`                            |
 | JS dependency-structure gate (dependency-cruiser)                        | `make depcheck`                        |
+| Validate DESIGN.md tokens & WCAG contrast                                | `make design-check`                    |
 | Auto-fix lint findings                                                   | `make lint-fix`                        |
 | Format JS/CSS/**MD**/JSON/HTML (Prettier)                                | `make fmt`                             |
 | Scoped, fast Python test (tight loop, no coverage)                       | `make test-py SUITE=<addon>/tests`     |
