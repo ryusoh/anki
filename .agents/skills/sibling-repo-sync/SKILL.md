@@ -11,12 +11,16 @@ each repo's current `AGENTS.md` and `Makefile`, as details drift).
 
 - **Home repo (`~/dev/anki`):** Python Anki add-ons + JS/graph pipeline; no
   `.pre-commit-config.yaml`; CI gate = `make precommit SKIP=1` (`fmt-check
-lint typecheck-js quality-py check sync-check thinking-check bot-pr-check`);
-  run everything from the repo root with `python3` (`conftest.py` mocks
+lint typecheck-js quality-py check sync-check thinking-check bot-pr-check`,
+  with `lint` including `design-check` inside `VERIFY_GATE`); `xenon
+--max-average A` (`complexity-py`) scans all of `$(PY_ALL)` excluding vendored
+  dirs; run everything from the repo root with `python3` (`conftest.py` mocks
   `aqt`/`anki`); Prettier owns Markdown formatting (`make fmt`);
-  `tools/sync_commands.py` parses frontmatter via `content.split("---", 2)` and
-  expects single-line `description`/`argument-hint` plus zero `---` horizontal
-  rules in skill bodies.
+  `tests/test_docs_liquid_guard.py` scans tracked `git ls-files "*.md"`, so
+  check untracked `.md` files directly before staging; `tools/sync_commands.py`
+  parses frontmatter via `content.split("---", 2)` and expects single-line
+  `description`/`argument-hint` plus zero `---` horizontal rules in skill
+  bodies.
 - **Fund-only (absent in `anki`, `networking`, `ryusoh.github.io`):**
   `.husky/pre-push` fast-forward/deletion guard,
   `.github/workflows/commit-lint.yml`, and
@@ -31,8 +35,9 @@ lint typecheck-js quality-py check sync-check thinking-check bot-pr-check`);
 - **`~/dev/fund`** — static vanilla-JS/CSS financial dashboard + Python data
   pipeline. Default branch: `main`. CI gate: `make precommit-fix` (runs format,
   lint, JS/Python tests, and `.pre-commit-config.yaml` hooks whose eslint uses
-  `--max-warnings=0`; `make verify` adds mypy, bandit, and sync-check without
-  running hooks, so wire new checks into `verify` deps and `precommit-fix`).
+  `--max-warnings=0`, plus `make design-check` for `DESIGN.md`; `make verify`
+  adds mypy, bandit, and sync-check without running hooks, so wire new checks
+  into `verify` deps and `precommit-fix`).
   `precommit-fix` auto-fixes without committing/pushing, and ends with
   `git checkout data/transactions.csv || true` (check `git status` first in a
   shared tree). Diff-coverage gate requires 90% on PR diffs. `data/` is
@@ -67,11 +72,15 @@ make -C nas_proxy clean`) if host `make precommit` hits `Exec format error`.
   modules, no Python data pipeline). Default branch: **`master`**. CI runs
   `pre-commit run --all-files` plus direct `npx` steps (not `make`), so a
   Makefile-wired check also needs a workflow step for CI enforcement. Local
-  non-staging CI-parity gate: `make gate` (`check` + `test`, ~1 min);
-  `make precommit-fix` runs `.pre-commit-config.yaml` hooks with `|| true` and
-  stages auto-fixes via `git add -u`. `lint-js`/`lint-css` use
-  `--max-warnings=0`; prettier runs via `./scripts/run-npx.sh prettier`.
-  `package-lock.json` is authoritative (`pnpm-lock.yaml` drifts out-of-band).
+  non-staging CI-parity gate: `make gate` (`check` + `test`, ~1 min, includes
+  `design-check`); `make precommit-fix` runs `.pre-commit-config.yaml` hooks
+  with `--hook-stage manual` while CI runs the default `pre-commit` stage, so
+  local hooks need `stages: [pre-commit, manual]` (includes `design-md-lint` for
+  `DESIGN.md`), uses `|| true`, and stages auto-fixes via `git add -u`.
+  `lint-js`/`lint-css` use `--max-warnings=0`; prettier runs via
+  `./scripts/run-npx.sh prettier` (which closes stdin on `exec npx` unless a
+  stdin flag is passed to avoid `npm@12` PTY stalls). `package-lock.json` is
+  authoritative (`pnpm-lock.yaml` drifts out-of-band).
   Python tooling lives in `tools/sync_commands.py` + `tools/__tests__/` (pytest
   via `/Users/lz/dev/.venv`, wired into a pre-push hook
   `pytest -q || [ $? -eq 5 ]`, unwired in Makefile). `ci.yml` uses
@@ -84,9 +93,11 @@ make -C nas_proxy clean`) if host `make precommit` hits `Exec format error`.
 ## Process
 
 Delegate one subagent per sibling repo to research, edit, and run scoped fast
-checks in parallel, **but serialize/stagger the final full-repo CI-parity gate
-(one repo at a time) to avoid CPU oversubscription on the shared host**. Brief
-each with:
+checks in parallel, **but serialize `npm install` / uncached `npx` calls
+(shared `~/.npm` cache lock) and the final full-repo CI-parity gate (one repo
+at a time) to avoid cache-lock hangs and CPU oversubscription on the shared
+host**. When installing npm devDependencies, pass `--prefer-offline --no-audit
+--no-fund` with a bounded timeout. Brief each with:
 
 1. **Reference implementation:** concrete files in `~/dev/anki` carrying the
    pattern (config, Makefile target, hook, doc).
