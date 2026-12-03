@@ -65,7 +65,7 @@ def test_backgrounded_network_jobs_run_under_the_deadline_wrapper():
 
 
 def test_network_jobs_are_chained_not_concurrent():
-    """Concurrent uploads contend for the thin uplink (see docs/precommit-speed.md)."""
+    """Concurrent uploads contend for the thin uplink (see docs/research/precommit-speed.md)."""
     recipe = _precommit_fix_recipe()
     launches = [line for line in recipe.splitlines() if f"& {NETWORK_PIPELINE_PID}=" in line]
     assert launches, "backgrounded network pipeline launch not found"

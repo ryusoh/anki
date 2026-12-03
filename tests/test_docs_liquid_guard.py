@@ -7,7 +7,7 @@ through Liquid, EVEN INSIDE fenced/inline code, and:
 - an unterminated-looking ``{{`` (e.g. JSDoc ``@typedef`` braces) hard-fails
   the whole Pages build with ``Liquid syntax error: Variable '{{' was not
   properly terminated`` — this broke the build twice on 2026-07-11
-  (docs/terminal-calendar-ranges.md, then docs/delegation-specs.md);
+  (docs/research/terminal-calendar-ranges.md, then docs/delegation-specs.md);
 - a well-formed one (e.g. Anki's template fields) renders as an empty Liquid
   variable, silently mangling the published page.
 

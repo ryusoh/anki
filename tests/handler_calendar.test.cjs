@@ -2,7 +2,7 @@
  * Calendar Range Routing Tests for handler.js
  * End-to-end through handleCommand(): calendar tokens (YYYY, YYYYqN) must
  * route through the same paths as duration tokens, with zero new trie or
- * regex branches (see docs/terminal-calendar-ranges.md §3.2).
+ * regex branches (see docs/research/terminal-calendar-ranges.md §3.2).
  *
  * Run: node --experimental-vm-modules --no-warnings tests/handler_calendar.test.cjs
  */

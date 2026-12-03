@@ -1,5 +1,9 @@
 # Free TTS options for Japanese + English flashcard audio
 
+> **Archived research (2026-07-31).** Point-in-time survey of free TTS APIs
+> and local engines; see [free-tts-setup.md](../free-tts-setup.md) for the
+> implemented `awesome_tts` flow and setup guide.
+
 Research date: 2026-07-31. Question: what are the best **genuinely free** TTS
 options that support **both Japanese and English** with modern **neural/AI**
 voices, reliable and accurate enough for generating short flashcard audio from

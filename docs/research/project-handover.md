@@ -1,5 +1,10 @@
 # Anki Knowledge Graph Project - Complete Documentation
 
+> **Archived snapshot (March 2026).** Kept for historical context (including the
+> March 2026 security incident writeup). For current living documentation, see
+> [anki-knowledge-graph-architecture.md](../anki-knowledge-graph-architecture.md)
+> and [security-protocol.md](../security-protocol.md).
+
 **Last Updated:** March 15, 2026  
 **Status:** Functional but requires security review  
 **Critical:** See SECURITY INCIDENT section below

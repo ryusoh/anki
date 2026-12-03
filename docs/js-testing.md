@@ -171,52 +171,12 @@ removal of the timeline-thumb magnetic effect while guarding the slider sync).
 
 ## Testing Gotchas & Best Practices
 
-### 1. requestAnimationFrame and Timer Leaks (Hanging Tests)
+### 1. `requestAnimationFrame` and Timer Leaks (Hanging Tests)
 
-Animation loops (e.g. GSAP, Canvas/WebGL rendering loops, custom cursor loops) that schedule themselves recursively will keep Node's event loop active, causing the test runner process to hang.
+Node.js waits for the event loop to empty before exiting. Animation loops (e.g. GSAP, Canvas/WebGL rendering loops, `Sketch`, or custom `requestAnimationFrame` loops) that schedule themselves recursively keep Node's event loop active and cause the test runner process to hang.
 
-- **Always track and clean up timers**: Intercept `globalThis.setTimeout` and `globalThis.requestAnimationFrame` to record the timer IDs, and explicitly clear them in `afterEach` (via `clearTimeout`).
-- **Polyfill behavior**: Be aware that libraries (like `sketch.js`) might fall back to local polyfills that invoke bare `setTimeout` calls (which resolve to Node's native `globalThis.setTimeout`). Intercepting `globalThis.setTimeout` is the safest way to ensure clean test exit.
-
-### 2. Global Navigator Mocking
-
-Node.js has a read-only `globalThis.navigator` property. Attempting to assign `globalThis.navigator = ...` will throw a `TypeError`.
-
-- **Use Object.defineProperty**: Mock features by defining configurable properties directly on the existing `globalThis.navigator` object (e.g. `Object.defineProperty(globalThis.navigator, "serviceWorker", { ... })`). Ensure you delete or restore the properties in `afterEach` to avoid test cross-contamination.
-
-### 3. Dynamic Imports and Async Stubs
-
-If your test uses a setup function (like `withCurrentScript`) to stub attributes (like `document.currentScript`) before importing a module via `await import(...)`, the setup wrapper must also be asynchronous.
-
-- **Always await the callback**: If the wrapper cleanup runs synchronously before the dynamic import evaluates, the stubbed properties will be deleted prematurely, leading to incorrect defaults being loaded.
-
-## Candidate ratchet (not yet implemented)
-
-A gate test in root `tests/` asserting that every git-tracked `*.test.{js,cjs,mjs}`
-lives under a directory some runner actually executes — the JS analogue of
-`tests/test_makefile_test_gate.py`. Blocked on the `graph/tests` dead-test cleanup
-landing first (otherwise the gate is born red).
-
-## Testing Caveats & Gotchas
-
-### V8 Coverage vs. Dynamic Import Query Parameters
-
-When testing ES modules in Node, we often bypass ESM import caching by appending a unique timestamp query parameter:
-
-```javascript
-await import(`../js/ambient/config.js?t=${Date.now()}`);
-```
-
-While this allows importing clean/fresh module states, **`c8` (V8 coverage) ignores/discards coverage mapping for URLs with query parameters**. The coverage tracker observes execution under the exact URL with the query string (e.g. `file:///.../config.js?t=1720518338300`), which fails to resolve directly to the local filesystem path.
-
-- **Effect:** First-party source files loaded this way will appear as having **0% coverage** (or won't appear at all) in the coverage report.
-- **Workaround:** If coverage tracking is strictly required for a module, import it once statically or dynamically without a query parameter (ensuring no test-state pollution occurs).
-
-### Event Loop Hangs (Timer & Animation Mocking)
-
-Node.js test runners wait for the process event loop to become completely empty before exiting. If a module sets up an animation loop (like `Sketch` or a custom `requestAnimationFrame` loop) that continuously schedules itself, the event loop will never empty.
-
-- When mocking `requestAnimationFrame` using `setTimeout`, ensure you track all active timeout handles (e.g. in an `activeRafTimers` array) and clear them unconditionally during `afterEach`:
+- **Always track and clean up timers:** Intercept `globalThis.setTimeout`, `globalThis.requestAnimationFrame`, and `globalThis.cancelAnimationFrame` to record timer IDs (for example in an `activeRafTimers` array) and explicitly clear them in `afterEach` via `clearTimeout`.
+- **Polyfill behavior:** Libraries (like `sketch.js`) may fall back to local polyfills that invoke bare `setTimeout` calls (which resolve to Node's native `globalThis.setTimeout`), so intercepting `globalThis.setTimeout` is the safest way to ensure a clean test exit:
 
 ```javascript
 let activeRafTimers = [];
@@ -241,3 +201,34 @@ afterEach(() => {
   // restore original functions...
 });
 ```
+
+### 2. Global Navigator Mocking
+
+Node.js has a read-only `globalThis.navigator` property. Attempting to assign `globalThis.navigator = ...` will throw a `TypeError`.
+
+- **Use `Object.defineProperty`:** Mock features by defining configurable properties directly on the existing `globalThis.navigator` object (e.g. `Object.defineProperty(globalThis.navigator, "serviceWorker", { ... })`). Ensure you delete or restore the properties in `afterEach` to avoid test cross-contamination.
+
+### 3. Dynamic Imports and Async Stubs
+
+If your test uses a setup function (like `withCurrentScript`) to stub attributes (like `document.currentScript`) before importing a module via `await import(...)`, the setup wrapper must also be asynchronous.
+
+- **Always await the callback:** If the wrapper cleanup runs synchronously before the dynamic import evaluates, the stubbed properties will be deleted prematurely, leading to incorrect defaults being loaded.
+
+### 4. V8 Coverage vs. Dynamic Import Query Parameters
+
+When testing ES modules in Node, tests sometimes bypass ESM import caching by appending a unique timestamp query parameter:
+
+```javascript
+await import(`../js/ambient/config.js?t=${Date.now()}`);
+```
+
+While this loads fresh module state, **`c8` (V8 coverage) ignores coverage mapping for URLs with query parameters** because the URL with `?t=...` fails to resolve directly to the local filesystem path.
+
+- **Effect:** First-party source files loaded this way appear with **0% coverage** (or are omitted) in the coverage report.
+- **Workaround:** If coverage tracking is required for a module, import it once statically or dynamically without a query parameter.
+
+## Candidate ratchet (not yet implemented)
+
+A gate test in root `tests/` asserting that every git-tracked `*.test.{js,cjs,mjs}`
+lives under a directory some runner actually executes — the JS analogue of
+`tests/test_makefile_test_gate.py`.

@@ -4,6 +4,10 @@ render_with_liquid: false
 
 # Design spec: year/quarter calendar time filters for the stats terminal
 
+> **Archived implemented spec (2026-07-11).** Both phases shipped in
+> [`js/utils/timeRange.js`](../../js/utils/timeRange.js) and `js/commands/`; kept
+> as a worked example for [delegation-specs.md](../delegation-specs.md).
+
 |                                         |                                                                                                                                                             |
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Status**                              | Phase 1 (single tokens, §1–§9): **implemented 2026-07-11**, all gates green. Phase 2 (spans, Part II §13–§19): **implemented 2026-07-11**, all gates green. |

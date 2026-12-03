@@ -567,11 +567,11 @@ fetch-prompt:
 # CI is green too.
 #
 # YOLO=1 overlaps the slow steps (R2 sync, graph exports — see
-# docs/precommit-speed.md §4) with the fixers+gate instead of running
+# docs/research/precommit-speed.md §4) with the fixers+gate instead of running
 # everything serially: they're kicked off in the background right after
 # fetch, fixers+gate run in the foreground, commit+push fires as soon as
 # the gate+security scan are green (not waiting on the background jobs —
-# approved policy, docs/precommit-speed.md §9), and the background jobs are
+# approved policy, docs/research/precommit-speed.md §9), and the background jobs are
 # wait-ed on and their logs printed last. A failed gate skips security-
 # check/commit entirely, matching the old prerequisite-failure hard-stop;
 # background jobs are still waited on and reported either way since they
@@ -585,7 +585,7 @@ fetch-prompt:
 # the R2 job's `wait`, instead of blocking the main commit on it — losing
 # hash_map.json (not committing it at all) isn't safe to do here: without a
 # real hash map, upload-to-r2 treats every note as unseen and silently
-# re-uploads everything (see docs/incremental-staging.md).
+# re-uploads everything (see docs/r2-sync.md).
 # Depends on the stamped install targets (not `install`), so an unchanged
 # lockfile/requirements.txt skips npm ci/pip install on every invocation.
 #
@@ -705,7 +705,7 @@ precommit-fix: .make/pip.stamp .make/npm-ci.stamp $(if $(filter 1,$(SKIP_FETCH) 
 		if ! git diff --quiet -- data/cloudflare/hash_map.json 2>/dev/null; then \
 			echo ""; \
 			echo "📝 R2 upload updated the hash map (GUID->SHA256 only, no note content —"; \
-			echo "   see docs/incremental-staging.md) — committing separately, since the main"; \
+			echo "   see docs/r2-sync.md) — committing separately, since the main"; \
 			echo "   commit above already ran before this background job finished:"; \
 			git add data/cloudflare/hash_map.json && \
 			git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "chore(data): R2同期に伴うハッシュマップ更新" && \

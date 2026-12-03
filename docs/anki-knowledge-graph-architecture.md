@@ -4,8 +4,11 @@
 
 This system builds a **knowledge relationship graph** from Anki cards while keeping the actual card content private. The architecture splits data between:
 
-- **GitHub** (public): Graph structure, metadata, relationships
-- **Cloudflare R2** (private): Full card content (questions, answers, tags)
+- **GitHub** (public): Anonymized metadata, scheduling stats, review history (`data/anki/`)
+- **Cloudflare R2** (private): Full card content (`flds`, `tags`, templates) and exported public graph JSONs (`graph/*_public.json`)
+- **Local Machine**: Knowledge graph analysis/exports (`graph/*.py` → gitignored `graph/*.json`)
+
+Related guides: [anki-data-fetch.md](anki-data-fetch.md), [r2-sync.md](r2-sync.md), [graph-analysis-guide.md](graph-analysis-guide.md), and [security-protocol.md](security-protocol.md).
 
 ## Data Flow
 
@@ -27,7 +30,7 @@ This system builds a **knowledge relationship graph** from Anki cards while keep
 │  └──────────────────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────────────────┘
                               │
-                              │ fetch.py (local script)
+                              │ data/anki/fetch (--stage-r2)
                               │
               ┌───────────────┴───────────────┐
               │                               │
@@ -35,45 +38,40 @@ This system builds a **knowledge relationship graph** from Anki cards while keep
 ┌───────────────────────────┐   ┌───────────────────────────────────┐
 │      GitHub Repo          │   │      Cloudflare R2 (Private)      │
 │      (Public/Private)     │   │                                   │
-│                           │   │  notes/{guid}.json.gz             │
+│                           │   │  notes/{guid_hash}.json.gz        │
 │  data/anki/               │   │  ┌─────────────────────────────┐  │
 │  ├── notes.json.gz        │   │  │ guid: "hNb(y8)oa*"          │  │
 │  │   ┌─────────────────┐  │   │  │ flds: "Q: ... A: ..."       │  │
 │  │   │ guid (★ bridge) │  │   │  │ tags: ["math", "calc"]      │  │
 │  │   │ mid             │  │   │  └─────────────────────────────┘  │
 │  │   │ id              │  │   │                                   │
-│  │   │ csum            │  │   │  Encrypted at rest (optional)     │
+│  │   │ csum            │  │   │  collection/*                     │
 │  │   │ ...             │  │   │  Access: API credentials only     │
-│  │   └─────────────────┘  │   │                                   │
-│  │                        │   └───────────────────────────────────┘
-│  ├── cards.json.gz        │
-│  │   ┌─────────────────┐  │
-│  │   │ id              │  │
-│  │   │ nid → notes.id  │  │
-│  │   │ did → decks.id  │  │
-│  │   │ due, ivl, reps  │  │
-│  │   └─────────────────┘  │
-│  │                        │
-│  ├── decks.json           │
-│  ├── reviews/YYYY-MM.json │
-│  └── graph/               │
-│      ├── nodes.json       │
-│      └── edges.json       │
-└───────────────────────────┘
+│  │   └─────────────────┘  │   └───────────────────────────────────┘
+│  │                        │                 │
+│  ├── cards.json.gz        │                 │ graph/*.py (local)
+│  ├── decks.json           │                 ▼
+│  └── reviews/             │   ┌───────────────────────────────────┐
+│      └── YYYY-MM.json.gz  │   │  graph/ (gitignored *.json)       │
+└───────────────────────────┘   │  ├── graph_data.json              │
+                                │  ├── history_data.json            │
+                                │  └── *_public.json (→ R2)         │
+                                └───────────────────────────────────┘
 ```
 
 ## Data Split
 
 ### GitHub (Public - Anonymized)
 
-| File                | Content                           | Size   | Purpose           |
-| ------------------- | --------------------------------- | ------ | ----------------- |
-| `notes.json.gz`     | Note metadata **without content** | ~7 MB  | Graph nodes       |
-| `cards.json.gz`     | Card scheduling data              | ~3 MB  | Learning stats    |
-| `decks.json`        | Deck hierarchy                    | <1 KB  | Organization      |
-| `reviews/*.json.gz` | Review history (monthly)          | ~22 MB | Learning patterns |
-| `graph/nodes.json`  | Knowledge graph nodes             | TBD    | Graph structure   |
-| `graph/edges.json`  | Relationships between nodes       | TBD    | Graph edges       |
+| File                            | Content                           | Purpose             |
+| ------------------------------- | --------------------------------- | ------------------- |
+| `data/anki/notes.json.gz`       | Note metadata **without content** | Note IDs / GUIDs    |
+| `data/anki/cards.json.gz`       | Card scheduling data              | Learning stats      |
+| `data/anki/decks.json`          | Deck hierarchy                    | Organization        |
+| `data/anki/reviews/*.json.gz`   | Review history (monthly)          | Learning patterns   |
+| `data/cloudflare/hash_map.json` | GUID/path → SHA-256 digests       | Incremental R2 sync |
+
+_(Note: `graph/*.json` outputs are gitignored and never committed to GitHub; public graph exports `graph/graph_data_public.json` and `graph/history_data_public.json` are uploaded to R2 via `make graph-push`.)_
 
 **Fields in `notes.json.gz`:**
 
@@ -97,34 +95,23 @@ This system builds a **knowledge relationship graph** from Anki cards while keep
 
 ### Cloudflare R2 (Private - Full Content)
 
-**Bucket structure:**
+**Bucket structure** (staged by `data/anki/fetch --stage-r2` and `data/anki/upload-to-r2`):
 
 ```text
 anki-content/
 ├── collection/
-│   ├── notes.json.gz           # All notes (flds, tags, data)
-│   ├── cards-data.json.gz      # Cards with custom data field
-│   ├── notetypes.json.gz       # Note type templates, CSS
-│   ├── decks-config.json.gz    # Deck configurations
-│   ├── media-registry.json     # Media file references
-│   └── collection-config.json  # Collection metadata
+│   ├── notes.json.gz             # All notes (flds, tags, data)
+│   ├── cards.json.gz             # Card scheduling data (`fetch --stage-r2`)
+│   ├── reviews/YYYY-MM.json.gz   # Monthly reviews (`fetch --stage-r2`)
+│   ├── decks.json                # Deck hierarchy (`fetch --stage-r2`)
+│   ├── notetypes.json.gz         # Note type templates, CSS
+│   ├── cards-data.json.gz        # Cards with custom data field
+│   ├── decks-config.json.gz      # Deck configurations (direct upload-to-r2)
+│   ├── media-registry.json       # Media file references (direct upload-to-r2)
+│   └── collection-config.json    # Collection metadata (direct upload-to-r2)
 └── notes/
-    ├── {guid1}.json.gz         # Individual note lookup
-    ├── {guid2}.json.gz
-    └── ...
+    └── <note>.json.gz            # Individual note lookup
 ```
-
-| Path                                | Content                               | Size (est.) |
-| ----------------------------------- | ------------------------------------- | ----------- |
-| `collection/notes.json.gz`          | All notes with `flds`, `tags`, `data` | ~108 MB     |
-| `collection/cards-data.json.gz`     | Cards with custom data field          | ~1 MB       |
-| `collection/notetypes.json.gz`      | Note type templates, CSS, fields      | ~0.5 MB     |
-| `collection/decks-config.json.gz`   | Deck configurations                   | ~0.1 MB     |
-| `collection/media-registry.json`    | Media file references                 | ~0.1 MB     |
-| `collection/collection-config.json` | Collection metadata                   | <0.1 MB     |
-| `notes/{guid}.json.gz`              | Individual notes (for lookup)         | ~108 MB     |
-
-**Total: ~110 MB compressed** (vs 5.2 GB media files stored locally)
 
 **Structure:**
 
@@ -194,18 +181,18 @@ GitHub                          R2
 ## Local Workflow
 
 ```bash
-# 1. Fetch from Anki DB (local)
-./fetch
+# 1. Fetch anonymized Git data + stage private R2 content
+make fetch-and-stage-r2
 
-# 2. Commit anonymized data to GitHub
-git add data/anki/ && git commit -m "Update Anki stats"
-git push
+# 2. Upload staged private content to R2 (with orphan sync)
+make fetch-r2-skip-fetch
 
-# 3. Upload full content to R2 (private)
-./upload-to-r2  # uses R2 API credentials
+# 3. Analyze or export the knowledge graph locally
+make graph-analyze
+make graph-local
 
-# 4. Build knowledge graph locally (merge both sources)
-./build-graph   # downloads from R2, merges with GitHub data
+# 4. Export and push anonymized public graph data to R2
+make graph-push
 ```
 
 ## Knowledge Graph Structure
@@ -254,11 +241,15 @@ git push
 
 ## Files
 
-| File                     | Purpose                                  |
-| ------------------------ | ---------------------------------------- |
-| `data/anki/fetch`        | Fetches Anki DB, exports anonymized data |
-| `data/anki/upload-to-r2` | Uploads full content to R2 (TODO)        |
-| `data/anki/build-graph`  | Merges GitHub + R2 data locally (TODO)   |
+| File                           | Purpose                                                 |
+| ------------------------------ | ------------------------------------------------------- |
+| `data/anki/fetch`              | Fetches Anki DB, exports Git stats, stages R2 files     |
+| `data/anki/upload-to-r2`       | Uploads private content to R2 incrementally (`--sync`)  |
+| `data/anki/download-from-r2`   | Downloads a single note by GUID from R2                 |
+| `data/anki/verify-hash-map.py` | Audits `hash_map.json` against the live R2 bucket       |
+| `graph/analyze.py`             | CLI PageRank & graph inspection (`make graph-analyze`)  |
+| `graph/export_data.py`         | Exports `graph_data*.json` for the web visualization    |
+| `graph/upload_public.py`       | Uploads `graph/*_public.json` to R2 (`make graph-push`) |
 
 ## Future Extensions
 

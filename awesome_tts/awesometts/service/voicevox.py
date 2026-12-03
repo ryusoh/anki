@@ -57,7 +57,7 @@ class Voicevox(Service):
         except (URLError, TimeoutError, json.JSONDecodeError) as exc:
             raise EnvironmentError(
                 'Cannot reach VOICEVOX at localhost:50021 — engine not running; '
-                'manual setup: docs/free-tts-services-spec.md §7'
+                'manual setup: docs/free-tts-setup.md'
             ) from exc
 
         for speaker in speakers:

@@ -1,130 +1,72 @@
 # Anki Data Fetch
 
-Fetch Anki collection stats and export to Git-friendly JSON format.
+Export anonymized Anki collection statistics and scheduling metadata from the local SQLite database into Git-friendly JSON files under `data/anki/` (optionally staging private content for Cloudflare R2).
 
-## Overview
+See [security-protocol.md](security-protocol.md) for privacy rules and [r2-sync.md](r2-sync.md) for R2 staging and upload.
 
-This tool exports your Anki collection statistics to JSON files that can be safely committed to Git:
-
-- **Card content is removed** - Only scheduling stats and review history are exported
-- **Privacy-safe** - No actual flashcard questions/answers are included
-- **Git-efficient** - Monthly partitions mean only new data is added each sync
-- **Cross-machine** - Works on any machine with Anki installed
-
-## Quick Start
+## Quick start
 
 ```bash
-# Using Make (recommended)
-make fetch
+make fetch                  # Export public Git stats (`python3 data/anki/fetch`)
+make fetch-and-stage-r2     # Also stage private R2 content (`--stage-r2 --verbose`)
 
-# Or directly with Python
-python3 data/anki/fetch
-
-# Quiet mode
-python3 data/anki/fetch -q
-
-# Verbose mode
-python3 data/anki/fetch -v
-
-# Help
+# Direct CLI
+python3 data/anki/fetch -q          # Minimal output
+python3 data/anki/fetch -v          # Detailed output
+python3 data/anki/fetch --stage-r2  # Stage R2 private content under data/cloudflare/
 python3 data/anki/fetch --help
 ```
 
-## Output Files
+## Output files (`data/anki/`)
 
-After running `fetch`, the following files are created in `data/anki/`:
+| File                      | Description                                            |
+| ------------------------- | ------------------------------------------------------ |
+| `cards.json.gz`           | Current card states (due, interval, ease, reps, etc.)  |
+| `notes.json.gz`           | Anonymized note metadata (`id`, `guid`, `mid`, `csum`) |
+| `decks.json`              | Deck names and IDs                                     |
+| `reviews/YYYY-MM.json.gz` | Monthly review history partitions                      |
 
-| File                      | Size        | Description                           |
-| ------------------------- | ----------- | ------------------------------------- |
-| `cards.json.gz`           | ~2.6 MB     | Current card states (intervals, reps) |
-| `decks.json`              | <1 KB       | Deck names and IDs                    |
-| `reviews/YYYY-MM.json.gz` | ~100-700 KB | Monthly review history partitions     |
+Files are only rewritten when their JSON content changes, keeping historical monthly review partitions immutable in Git.
 
-**Total size:** ~24 MB for full history
+### Preserved vs. excluded
 
-## Data Exported
+- **Preserved:** card scheduling fields, review history timestamps/ease/duration, deck hierarchy, note `guid`/`mid`/`csum`.
+- **Excluded (stays private in Anki / R2):** `flds` (card questions and answers), `tags`, and local media files (`collection.media/`).
 
-### Preserved (Stats Only)
-
-- Card scheduling: due date, interval, ease factor, reps, lapses
-- Review history: timestamp, ease, time taken, review type
-- Deck structure: names and IDs
-- Note type metadata
-
-### Removed (Privacy)
-
-- Card content (questions, answers, definitions)
-- Tags
-- Custom note fields
-- Any personal data
-
-## Committing to Git
-
-```bash
-# Add the exported data
-git add data/anki/
-
-# Commit
-git commit -m "Update Anki stats"
-
-# Push to remote
-git push
-```
-
-### Git Efficiency
-
-- **First commit:** ~24 MB (full history)
-- **Subsequent commits:** ~100-200 KB (only current month updates)
-- **Monthly files:** Never change after creation (efficient for Git)
-
-## Workflow
-
-### On Your Local Machine
-
-1. Make your Anki reviews as usual
-2. Run `make fetch` to export latest stats
-3. Commit and push to GitHub
-
-### On a New Machine (after cloning)
-
-1. Clone the repository
-2. Install Anki and sync your collection
-3. Run `make fetch` to update stats
-4. All data is now consistent with your local Anki
-
-## File Structure
+## Layout
 
 ```text
-project-root/
-├── Makefile
-├── data/
-│   └── anki/
-│       ├── fetch              # CLI command
-│       ├── export_for_git.py  # Export logic
-│       ├── README.md          # This documentation
-│       ├── cards.json.gz      # Card states
-│       ├── decks.json         # Deck info
-│       └── reviews/           # Monthly partitions
-│           ├── 2026-02.json.gz
-│           ├── 2026-01.json.gz
-│           └── ...
+data/anki/
+├── fetch                  # CLI entrypoint
+├── export_for_git.py      # Public Git export logic
+├── security_check.py      # Pre-commit private-data scanner (`make security`)
+├── upload-to-r2           # Private R2 staging & sync
+├── cards.json.gz
+├── notes.json.gz
+├── decks.json
+└── reviews/
+    └── YYYY-MM.json.gz
 ```
+
+## Fetch lag (SQLite WAL)
+
+After editing or reviewing cards in Anki, `make fetch` may not reflect those changes for several seconds to a few minutes. This is caused by SQLite Write-Ahead Logging (WAL), not a network or API delay.
+
+`data/anki/fetch` copies Anki's live SQLite file (`~/Library/Application Support/Anki2/<profile>/collection.anki2`) with `shutil.copy2()` and queries the copy. When Anki runs:
+
+1. Recent writes go to `collection.anki2-wal` rather than immediately to `collection.anki2`.
+2. `collection.anki2` is updated only when Anki checkpoints the WAL (at ~1000 pages / ~4 MB, on collection close/profile switch, on AnkiWeb sync, or periodically when idle).
+3. Reading the live WAL alongside a running Anki process risks lock contention and corruption, so copying the main DB file is intentional for a consistent snapshot.
+
+| Scenario                      | Typical lag                                         |
+| ----------------------------- | --------------------------------------------------- |
+| Rapid reviewing (many cards)  | A few seconds (WAL fills and auto-checkpoints)      |
+| Single card edit              | Up to a few minutes (waits for idle checkpoint)     |
+| After closing Anki or syncing | None (checkpoint runs on close and on AnkiWeb sync) |
+
+To force immediate visibility before `make fetch`, trigger an AnkiWeb sync in Anki or close Anki (never force-quit Anki from scripts).
 
 ## Troubleshooting
 
-### "No Anki collection found"
-
-Make sure Anki is installed and you have a profile created. The script looks for:
-
-- macOS: `~/Library/Application Support/Anki2/<profile>/collection.anki2`
-
-### Permission errors
-
-Run with appropriate permissions or check Anki is not running during export.
-
-## Technical Details
-
-- **Format:** Gzip-compressed JSON
-- **Schema:** Anki SQLite tables (minus content fields)
-- **Partitions:** One file per month (`YYYY-MM.json.gz`)
-- **Reviews:** Sorted by timestamp within each file
+- **"No Anki collection found":** ensure Anki is installed with a profile at `~/Library/Application Support/Anki2/<profile>/collection.anki2`.
+- **Permission errors:** verify read permissions on the profile directory or wait for any concurrent collection write to finish.

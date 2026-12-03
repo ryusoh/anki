@@ -9,7 +9,7 @@ The goal is a confirmed root cause with a regression test, reached through a
 feedback loop rather than code-staring. Start by reading the governing doc for
 the area: `docs/creating-an-addon.md`, `docs/js-testing.md`,
 `docs/anki-knowledge-graph-architecture.md`, `docs/graph-analysis-guide.md`,
-`docs/anki-data-fetch.md`, or `docs/r2-sync-guide.md`. Many of this repo's
+`docs/anki-data-fetch.md`, or `docs/r2-sync.md`. Many of this repo's
 worst bugs are silent wrong output, not errors.
 
 ## Suspect the silent-failure classes first

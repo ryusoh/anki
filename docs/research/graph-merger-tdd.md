@@ -1,5 +1,9 @@
 # Graph Merger Module - TDD Implementation
 
+> **Archived build log.** Original TDD log for the per-deck graph/PageRank
+> modules (`graph/parser.py`, `graph/references.py`, `graph/builder.py`). For
+> current CLI usage and workflows, see [graph-analysis-guide.md](../graph-analysis-guide.md).
+
 ## Status: ✅ Core Tests Passing (37/37)
 
 ## What We Built

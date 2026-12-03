@@ -1,9 +1,13 @@
 # Free TTS services for awesome_tts — design spec (SDD)
 
+> **Archived implemented spec (2026-07-31).** Code is live in `awesome_tts/`;
+> for current usage and local engine setup, see
+> [free-tts-setup.md](../free-tts-setup.md).
+
 | Field    | Value                                                                                                                                                |
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Status   | **Implemented** — code written and gate-green; root `conftest.py` extended with Qt stubs so the add-on's GUI classes can be unit-tested outside Anki |
-| Research | `docs/free-tts-apis.md` (ranked candidates, cited quotas/licenses)                                                                                   |
+| Research | [free-tts-apis.md](free-tts-apis.md) (ranked candidates, cited quotas/licenses)                                                                      |
 | Target   | `awesome_tts/` itself (user decision 2026-07-31: no second add-on — build on the current one)                                                        |
 | Method   | SDD → TDD (red → green); ordered steps in §6                                                                                                         |
 
@@ -32,7 +36,7 @@ risk (unofficial endpoint), so both backups are **local engines** — immune to
 endpoint shutdown, network outage, and rate limits. A cloud backup (Azure/Google
 free tier) would not survive the same outage as the main.
 
-Explicitly rejected for these slots (evidence in `docs/free-tts-apis.md`):
+Explicitly rejected for these slots (evidence in [free-tts-apis.md](free-tts-apis.md)):
 
 - **gTTS** — single non-neural voice per language; fallback-of-last-resort only.
 - **MeloTTS** — unmaintained since 2024-12; a rotting backup is no backup.

@@ -152,8 +152,9 @@ marked "visual review required by a human."
   `.github/workflows/*.yml`, verify the tag exists first
   (`gh api repos/<owner>/<repo>/git/refs/tags/v<N>`).
 - Deeper references: `docs/lint-and-quality.md` (gate internals, complexity
-  ratchet, dependency rules, coverage floors), `docs/precommit-speed.md`,
-  `docs/js-testing.md`, `docs/creating-an-addon.md`, `docs/gotchas.md`.
+  ratchet, dependency rules, coverage floors), `docs/limited-network.md`,
+  `docs/r2-sync.md`, `docs/js-testing.md`, `docs/creating-an-addon.md`,
+  `docs/gotchas.md`.
 
 ## Layout
 

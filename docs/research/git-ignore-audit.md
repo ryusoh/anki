@@ -1,5 +1,9 @@
 # Git Ignore Audit Report
 
+> **Archived report (2026-03-14).** Point-in-time `.gitignore` audit kept for
+> historical context; see [security-protocol.md](../security-protocol.md) for
+> current private-data protection rules and checks.
+
 **Date:** 2026-03-14  
 **Repository:** addons21 (Anki Addons Collection)
 

@@ -64,7 +64,7 @@ class Kokoro(Service):
         except ImportError as exc:
             raise EnvironmentError(
                 'Kokoro is not installed — manual setup (needs espeak-ng): '
-                'docs/free-tts-services-spec.md §7'
+                'docs/free-tts-setup.md'
             ) from exc
 
         voice = options.get('voice', 'af_heart')

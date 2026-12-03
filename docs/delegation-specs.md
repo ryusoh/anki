@@ -3,7 +3,7 @@
 How to write a spec (a `docs/*.md` design doc) when the research/design is done
 by one agent and the implementation is delegated to a cheaper/smaller one.
 Distilled from the calendar-time-filter feature (2026-07-11):
-`docs/terminal-calendar-ranges.md` is the worked example — a two-phase spec
+`docs/research/terminal-calendar-ranges.md` is the worked example — a two-phase spec
 whose Phase 2 was implemented by a smaller model with zero design deviations
 and zero source edits outside the predicted files.
 

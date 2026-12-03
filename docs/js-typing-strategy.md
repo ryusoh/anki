@@ -15,10 +15,9 @@ migrating to TypeScript, and how the whitelist grows.
   Since the whitelist starts small, this never fails on an unannotated file
   outside it; it only fails if a whitelisted file regresses.
 
-## Status (2026-07-17) — infra bootstrapped
+## Status
 
-- Whitelist seeded with `js/utils/host.js` (32 lines, 0 strict errors after
-  two `@param` JSDoc annotations).
+- `jsconfig.json` checks `js/types/*.d.ts` plus **21 first-party modules** under `js/` (`js/utils/host.js`, `js/utils/timeRange.js`, `js/utils/trie.js`, `js/commands/{legendToggle,zoom}.js`, `js/ambient/*`, `js/ui/*`, `js/loader/*`, `js/config/assetClasses.js`, `js/cursor-init.js`, `js/mobile_ambient_bootstrap.js`) under `"strict": true` and `"checkJs": true`.
 - `package.json`'s `"imports"` field (`#js/*` → `./js/*`, `#ui/*` →
   `./js/ui/*`) resolves correctly under `moduleResolution: "bundler"` — no
   extra `paths` config needed in `jsconfig.json`.

@@ -1,11 +1,15 @@
 # auto_itaigi — design spec (SDD) for issue #404
 
-| Field  | Value                                                                  |
-| ------ | ---------------------------------------------------------------------- |
-| Issue  | #404 `feat: auto itaigi`                                               |
-| Status | Design complete, verified against live API 2026-07-27; no code written |
-| Model  | `auto_wiktionary/` (port) + `zdict`'s `itaigi.py` (API reference)      |
-| Method | TDD (red → green), see §9 for the ordered steps                        |
+> **Archived implemented spec.** `auto_itaigi/` is implemented and tested (see
+> [`auto_itaigi/`](../../auto_itaigi/) and
+> [creating-an-addon.md](../creating-an-addon.md)).
+
+| Field  | Value                                                              |
+| ------ | ------------------------------------------------------------------ |
+| Issue  | #404 `feat: auto itaigi`                                           |
+| Status | Implemented (`auto_itaigi/`, verified against live API 2026-07-27) |
+| Model  | `auto_wiktionary/` (port) + `zdict`'s `itaigi.py` (API reference)  |
+| Method | TDD (red → green), see §9 for the ordered steps                    |
 
 New add-on `auto_itaigi/`: an editor toolbar button that looks up the selected
 text (or Front field) on **itaigi.tw** (Taiwanese Hokkien dictionary) and
