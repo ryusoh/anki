@@ -452,6 +452,77 @@ def test_unordered_list_unconverted_glued_to_heading_and_bullet_idempotent():
     assert convert_markdown_field(out) == out
 
 
+def test_unordered_list_after_hr_inside_open_li():
+    """Real card pattern (note 1789428165141): <hr> + '*&nbsp;&nbsp;' trapped inside open <li>."""
+    html = (
+        '<ul>'
+        '<li><b>应用</b>：内部几乎都是AB类放大器。'
+        '<hr>*&nbsp;&nbsp; <b>音质（保真度）</b>：A类 &gt; AB类 &gt; B类 &gt; C类</li>'
+        '<li><b>效率（省电/不发热）</b>：C类 &gt; B类 &gt; AB类 &gt; A类</li>'
+        '</ul>'
+    )
+    expected = (
+        '<ul><li><b>应用</b>：内部几乎都是AB类放大器。</li></ul>'
+        '<hr>'
+        '<ul>'
+        '<li><b>音质（保真度）</b>：A类 &gt; AB类 &gt; B类 &gt; C类</li>'
+        '<li><b>效率（省电/不发热）</b>：C类 &gt; B类 &gt; AB类 &gt; A类</li>'
+        '</ul>'
+    )
+    out = convert_markdown_field(html)
+    assert out == expected
+    assert convert_markdown_field(out) == out
+
+
+def test_unordered_list_last_item_after_hr_inside_open_li():
+    """<hr/> + '*&nbsp;&nbsp;' in the final <li> before </ul> closes cleanly."""
+    html = '<ul><li><b>前项</b>：说明。<hr/>*&nbsp;&nbsp; <b>后项</b>：内容。</li></ul>后续'
+    expected = '<ul><li><b>前项</b>：说明。</li></ul><hr/><ul><li><b>后项</b>：内容。</li></ul>后续'
+    out = convert_markdown_field(html)
+    assert out == expected
+    assert convert_markdown_field(out) == out
+
+
+def test_unordered_list_unconverted_glued_to_hr_and_bullet_idempotent():
+    """Unconverted list item glued to <hr> + next bullet converts in one pass."""
+    html = (
+        '&nbsp;&nbsp;&nbsp; *&nbsp;&nbsp; 第一组末项。'
+        '<hr>*&nbsp;&nbsp; <b>第一代</b>：内容。<br>'
+        '*&nbsp;&nbsp; <b>第二代</b>：内容。'
+    )
+    expected = (
+        '<ul><li>第一组末项。</li></ul>'
+        '<hr>'
+        '<ul><li><b>第一代</b>：内容。</li><li><b>第二代</b>：内容。</li></ul>'
+    )
+    out = convert_markdown_field(html)
+    assert out == expected
+    assert convert_markdown_field(out) == out
+
+
+def test_unordered_list_glued_after_hr_after_closing_list():
+    """Bullet glued immediately after <hr> following a closed list converts cleanly."""
+    html = (
+        '<ol><li>最后一步。</li></ol>'
+        '<hr>-&nbsp;&nbsp; <b>要点一</b>：说明。<br>'
+        '-&nbsp;&nbsp; <b>要点二</b>：说明。'
+    )
+    expected = (
+        '<ol><li>最后一步。</li></ol>'
+        '<hr>'
+        '<ul><li><b>要点一</b>：说明。</li><li><b>要点二</b>：说明。</li></ul>'
+    )
+    out = convert_markdown_field(html)
+    assert out == expected
+    assert convert_markdown_field(out) == out
+
+
+def test_hr_without_bullet_inside_li_unchanged():
+    """<hr> inside <li> without a following glued bullet stays unchanged."""
+    html = '<ul><li>前段。<hr>后段普通文本。</li></ul>'
+    assert convert_markdown_field(html) == html
+
+
 # ---------------------------------------------------------------------------
 # Ordered lists
 # ---------------------------------------------------------------------------

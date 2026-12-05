@@ -622,7 +622,7 @@ def _split_leading_block_boundary_row(parts: list[tuple[str, str]]) -> list[tupl
 # before it (typically because `_clean_spacings` stripped `<br>` around a
 # converted block while leaving an `&nbsp;`-indented marker unconverted).
 _GLUED_LIST_SPLIT_RE = re.compile(
-    r"(</(?:div|ul|ol|p|blockquote|h[1-6])\s*>)" r"((?:\s|&nbsp;)*[-*+](?:\s|&nbsp;)+)",
+    r"(</(?:div|ul|ol|p|blockquote|h[1-6])\s*>|<hr\b[^>]*>)" r"((?:\s|&nbsp;)*[-*+](?:\s|&nbsp;)+)",
     re.IGNORECASE,
 )
 _GLUED_BQ_PREFIX_RE = re.compile(r"^((?:\s|&nbsp;)*(?:>|&gt;)(?:\s|&nbsp;)+)")
@@ -704,13 +704,14 @@ def _split_glued_markers(
     return result
 
 
-_HEADING_BEFORE_UL_RE = re.compile(
-    r"(<h([1-6])\b[^>]*>(?:(?!</?h[1-6]\b).)*?</h\2\s*>)(?=(?:\s|&nbsp;)*[-*+](?:\s|&nbsp;)+)",
+_BLOCK_SEP_BEFORE_UL_RE = re.compile(
+    r"(<h([1-6])\b[^>]*>(?:(?!</?h[1-6]\b).)*?</h\2\s*>|<hr\b[^>]*>)"
+    r"(?=(?:\s|&nbsp;)*[-*+](?:\s|&nbsp;)+)",
     re.IGNORECASE | re.DOTALL,
 )
 _LI_CLOSE_RE = re.compile(r"</li>", re.IGNORECASE)
 _UNSAFE_ITEM_INNER_TAG_RE = re.compile(
-    r"</?(?:li|ul|ol|div|p|h[1-6]|pre|table|blockquote)\b",
+    r"</?(?:li|ul|ol|div|p|h[1-6]|hr|pre|table|blockquote)\b",
     re.IGNORECASE,
 )
 
@@ -739,7 +740,7 @@ def _open_enclosing_list_tag(prefix: str) -> str | None:
 
 
 def _unwrap_heading_list_in_li(parts: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Unwrap <hN>...</hN> + glued bullet trapped inside an open <li> or list line."""
+    """Unwrap <hN>...</hN> or <hr> + glued bullet trapped inside an open <li> or list line."""
     result: list[tuple[str, str]] = []
     for content, kind in parts:
         if kind != "text":
@@ -748,7 +749,7 @@ def _unwrap_heading_list_in_li(parts: list[tuple[str, str]]) -> list[tuple[str, 
         remaining = content
         search_from = 0
         while remaining:
-            m = _HEADING_BEFORE_UL_RE.search(remaining, search_from)
+            m = _BLOCK_SEP_BEFORE_UL_RE.search(remaining, search_from)
             if not m:
                 result.append((remaining, "text"))
                 break
@@ -1111,7 +1112,7 @@ def convert_markdown_field(html: str) -> str:
     # Parse tables
     parts = _parse_tables(parts)
 
-    # Unwrap headings + glued bullets trapped inside an open <li>, then split
+    # Unwrap headings or <hr> + glued bullets trapped inside an open <li>, then split
     # blockquotes and list items glued onto adjacent block HTML with no <br>.
     parts = _unwrap_heading_list_in_li(parts)
     parts = _split_glued_blockquotes(parts)
