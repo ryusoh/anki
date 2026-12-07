@@ -16,6 +16,8 @@
     "@asamuzakjp/css-color": "4.1.0",
     "fast-uri": "^4.1.5",
     "postcss": "^8.5.26",
+    "glob": "^14.0.6",
+    "minimatch": "^11.0.8",
     "@istanbuljs/load-nyc-config": {
       "js-yaml": "^4.1.0"
     }
