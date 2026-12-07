@@ -646,6 +646,103 @@ def test_gt_comparison_not_blockquote():
     assert convert_markdown_field(html) == html
 
 
+def test_blockquote_with_inner_unordered_list():
+    """Blockquote lines containing `* ` bullets convert to <ul> inside <blockquote>."""
+    html = (
+        '1931 年，数学家海因茨·霍普夫发现了一个奇迹：<br>'
+        '&gt; **四维空间里的那个三维球面 \\(S^3\\)**<br>'
+        '&gt; * 它的**底空间**是普通的二维球面 **\\(S^2\\)**（地球仪表面）；<br>'
+        '&gt; * 粘在地球仪每一个点上的**纤维**，是一个一维圆圈 **\\(S^1\\)**；<br>'
+        '&gt; * 它们以一种高度对称、不可解开的方式“拧”在一起，严丝合缝地拼出了 **\\(S^3\\)**！<br>'
+        '数学上把这套结构简记为：'
+    )
+    expected = (
+        '1931 年，数学家海因茨·霍普夫发现了一个奇迹：'
+        '<blockquote style="border-left: 4px solid #ccc; padding: 6px 12px; margin: 10px 0; '
+        'background-color: rgba(150, 150, 150, 0.08);">'
+        '<b>四维空间里的那个三维球面 \\(S^3\\)</b>'
+        '<ul>'
+        '<li>它的<b>底空间</b>是普通的二维球面 <b>\\(S^2\\)</b>（地球仪表面）；</li>'
+        '<li>粘在地球仪每一个点上的<b>纤维</b>，是一个一维圆圈 <b>\\(S^1\\)</b>；</li>'
+        '<li>它们以一种高度对称、不可解开的方式“拧”在一起，严丝合缝地拼出了 <b>\\(S^3\\)</b>！</li>'
+        '</ul>'
+        '</blockquote>'
+        '数学上把这套结构简记为：'
+    )
+    out = convert_markdown_field(html)
+    assert out == expected
+    assert convert_markdown_field(out) == out
+
+
+def test_existing_blockquote_with_unconverted_list_real_card():
+    """Real card (note 1796627405411): broken intermediate inside <blockquote>.
+
+    A prior pass converted the outer `&gt; ` lines into `<blockquote ...>` while
+    leaving inner `* ` bullets unconverted. Re-converting must convert the
+    inner list inside the blockquote without letting `</blockquote>` or trailing
+    prose bleed into `<li>`.
+    """
+    html = (
+        '1931 年，数学家海因茨·霍普夫（Heinz Hopf）发现了一个震惊数学界的奇迹：'
+        '<blockquote style="border-left: 4px solid #ccc; padding: 6px 12px; margin: 10px 0; '
+        'background-color: rgba(150, 150, 150, 0.08);">'
+        '<b>四维空间里的那个三维球面 \\(S^3\\)，其实是一个极度精妙的、拧在一起的“纤维丛”！</b><br>'
+        '* 它的<b>底空间</b>是普通的二维球面 <b>\\(S^2\\)</b>（地球仪表面）；<br>'
+        '* 粘在地球仪每一个点上的<b>纤维</b>，是一个一维圆圈 <b>\\(S^1\\)</b>；<br>'
+        '* 它们以一种高度对称、不可解开的方式“拧”在一起，严丝合缝地拼出了 <b>\\(S^3\\)</b>！'
+        '</blockquote>'
+        '数学上把这套结构简记为：<br>\\[S^1 \\longrightarrow S^3 \\longrightarrow S^2\\]'
+    )
+    expected = (
+        '1931 年，数学家海因茨·霍普夫（Heinz Hopf）发现了一个震惊数学界的奇迹：'
+        '<blockquote style="border-left: 4px solid #ccc; padding: 6px 12px; margin: 10px 0; '
+        'background-color: rgba(150, 150, 150, 0.08);">'
+        '<b>四维空间里的那个三维球面 \\(S^3\\)，其实是一个极度精妙的、拧在一起的“纤维丛”！</b>'
+        '<ul>'
+        '<li>它的<b>底空间</b>是普通的二维球面 <b>\\(S^2\\)</b>（地球仪表面）；</li>'
+        '<li>粘在地球仪每一个点上的<b>纤维</b>，是一个一维圆圈 <b>\\(S^1\\)</b>；</li>'
+        '<li>它们以一种高度对称、不可解开的方式“拧”在一起，严丝合缝地拼出了 <b>\\(S^3\\)</b>！</li>'
+        '</ul>'
+        '</blockquote>'
+        '数学上把这套结构简记为：<br>\\[S^1 \\longrightarrow S^3 \\longrightarrow S^2\\]'
+    )
+    out = convert_markdown_field(html)
+    assert out == expected
+    assert convert_markdown_field(out) == out
+
+
+def test_blockquote_with_nested_quote_and_code_block():
+    """Nested blockquotes and fenced code blocks inside blockquotes convert cleanly."""
+    html = '&gt; # Title<br>&gt; &gt; nested quote<br>&gt; ```py<br>&gt; x = 1 * 2<br>&gt; ```'
+    out = convert_markdown_field(html)
+    assert out.startswith('<blockquote ')
+    assert '<h1>Title</h1>' in out
+    assert '<blockquote ' in out[len('<blockquote ') :]
+    assert '<code class="language-py">x = 1 * 2</code>' in out
+    assert '<i>' not in out
+    assert convert_markdown_field(out) == out
+
+
+def test_multiple_existing_blockquotes_and_unclosed_blockquote():
+    """Multiple inline blockquotes convert independently; unclosed tags stay intact."""
+    html = '<blockquote>* a</blockquote> mid <blockquote>* b</blockquote>'
+    bq_style = (
+        'style="border-left: 4px solid #ccc; padding: 6px 12px; margin: 10px 0; '
+        'background-color: rgba(150, 150, 150, 0.08);"'
+    )
+    expected = (
+        f'<blockquote {bq_style}><ul><li>a</li></ul></blockquote>'
+        ' mid '
+        f'<blockquote {bq_style}><ul><li>b</li></ul></blockquote>'
+    )
+    out = convert_markdown_field(html)
+    assert out == expected
+    assert convert_markdown_field(out) == out
+
+    unclosed = f'<blockquote {bq_style}>unclosed<br>plain text'
+    assert convert_markdown_field(unclosed) == unclosed
+
+
 # ---------------------------------------------------------------------------
 # Mixed content
 # ---------------------------------------------------------------------------

@@ -200,11 +200,11 @@ def _convert_line(line: str) -> tuple[str, str]:
         content = _convert_inline(m.group(1))
         return (f"<li>{content}</li>", "ol")
 
-    # Blockquote.
+    # Blockquote — keep raw inner line so `_assemble` can run the full
+    # markdown pipeline (lists, headings, code blocks, nested quotes, inline).
     m = _BQ_RE.match(nbsp_stripped)
     if m:
-        content = _convert_inline(m.group(1) or "")
-        return (content, "bq")
+        return (m.group(1) or "", "bq")
 
     # Normal line — just apply inline conversion.
     return (_convert_inline(line), "normal")
@@ -385,6 +385,126 @@ def _parse_code_blocks(parts: list[tuple[str, bool]]) -> list[tuple[str, str]]:
 
         result.append((content, "text"))
         i += 1
+    return result
+
+
+_BQ_TAG_RE = re.compile(r"<(/?)blockquote\b([^>]*)>", re.IGNORECASE)
+_MAX_BQ_DEPTH = 16
+
+
+def _inside_pre_or_code(text: str, pos: int) -> bool:
+    """Return True if `pos` sits inside an unclosed <pre> or <code> tag in `text`."""
+    low = text[:pos].lower()
+    return low.rfind("<pre") > low.rfind("</pre") or low.rfind("<code") > low.rfind("</code")
+
+
+def _find_blockquote_open(text: str, start: int = 0) -> re.Match[str] | None:
+    """Return the first <blockquote...> open tag in `text[start:]` outside <pre>/<code>."""
+    for m in _BQ_TAG_RE.finditer(text, start):
+        if m.group(1) == "" and not _inside_pre_or_code(text, m.start()):
+            return m
+    return None
+
+
+def _find_matching_blockquote_close(
+    parts: list[tuple[str, str]],
+    start_idx: int,
+    first_text: str,
+    open_end: int,
+) -> tuple[int, str, str, str] | None:
+    """Find the matching </blockquote> for an open tag ending at `open_end`."""
+    depth = 1
+    for m in _BQ_TAG_RE.finditer(first_text, open_end):
+        if _inside_pre_or_code(first_text, m.start()):
+            continue
+        if m.group(1) == "/":
+            depth -= 1
+            if depth == 0:
+                return (
+                    start_idx,
+                    first_text[open_end : m.start()],
+                    m.group(0),
+                    first_text[m.end() :],
+                )
+        else:
+            depth += 1
+
+    inner_chunks = [first_text[open_end:]]
+    j = start_idx + 1
+    while j < len(parts):
+        c2, k2 = parts[j]
+        if k2 != "text":
+            inner_chunks.append(c2)
+            j += 1
+            continue
+        for m in _BQ_TAG_RE.finditer(c2):
+            if _inside_pre_or_code(c2, m.start()):
+                continue
+            if m.group(1) == "/":
+                depth -= 1
+                if depth == 0:
+                    inner_chunks.append(c2[: m.start()])
+                    return (
+                        j,
+                        "".join(inner_chunks),
+                        m.group(0),
+                        c2[m.end() :],
+                    )
+            else:
+                depth += 1
+        inner_chunks.append(c2)
+        j += 1
+    return None
+
+
+def _collect_existing_blockquotes(
+    parts: list[tuple[str, str]], _depth: int = 0
+) -> list[tuple[str, str]]:
+    """Isolate existing <blockquote>...</blockquote> spans and convert inner markdown.
+
+    Spans are emitted as 'normal' (pass-through, non-block) so surrounding
+    <br> spacings stay byte-identical on repeat runs while preventing inner
+    block markers (like `* ` bullets) from bleeding past `</blockquote>`.
+    """
+    if _depth >= _MAX_BQ_DEPTH:
+        return parts
+
+    result: list[tuple[str, str]] = []
+    i = 0
+    n = len(parts)
+    while i < n:
+        content, kind = parts[i]
+        if kind != "text" or "<blockquote" not in content.lower():
+            result.append((content, kind))
+            i += 1
+            continue
+
+        cur = content
+        cur_idx = i
+        while cur:
+            open_m = _find_blockquote_open(cur)
+            if open_m is None:
+                result.append((cur, "text"))
+                cur_idx += 1
+                break
+            matched = _find_matching_blockquote_close(parts, cur_idx, cur, open_m.end())
+            if matched is None:
+                result.append((cur, "text"))
+                cur_idx += 1
+                break
+            close_idx, inner, close_tag, suffix = matched
+            prefix = cur[: open_m.start()]
+            if prefix:
+                result.append((prefix, "text"))
+            converted_inner = _convert_markdown_field(inner, _depth=_depth + 1)
+            result.append((f"{open_m.group(0)}{converted_inner}{close_tag}", "normal"))
+            if suffix:
+                cur = suffix
+                cur_idx = close_idx
+            else:
+                cur_idx = close_idx + 1
+                break
+        i = cur_idx
     return result
 
 
@@ -1080,6 +1200,10 @@ def convert_markdown_field(html: str) -> str:
     Returns:
         HTML string with markdown converted, or the original if unchanged.
     """
+    return _convert_markdown_field(html, _depth=0)
+
+
+def _convert_markdown_field(html: str, _depth: int = 0) -> str:
     if not html:
         return html
 
@@ -1106,6 +1230,10 @@ def convert_markdown_field(html: str) -> str:
     # Parse code blocks
     parts = _parse_code_blocks(parts_tuples)
 
+    # Isolate existing <blockquote>...</blockquote> spans and convert their
+    # inner markdown before tables/lists split across </blockquote>.
+    parts = _collect_existing_blockquotes(parts, _depth=_depth)
+
     # Split off table rows glued onto preceding HTML with no <br>.
     parts = _split_leading_block_boundary_row(parts)
 
@@ -1127,7 +1255,7 @@ def convert_markdown_field(html: str) -> str:
             converted_parts.append((content, kind))
 
     # Group consecutive list items and blockquote lines.
-    grouped = _assemble(converted_parts)
+    grouped = _assemble(converted_parts, _depth=_depth)
 
     # Clean up redundant spacings (e.g. <br> after block elements).
     output = _clean_spacings(grouped)
@@ -1151,7 +1279,7 @@ def convert_markdown_field(html: str) -> str:
     return result
 
 
-def _assemble(parts: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def _assemble(parts: list[tuple[str, str]], _depth: int = 0) -> list[tuple[str, str]]:
     """Assemble converted parts, wrapping consecutive list/blockquote items.
 
     Consecutive 'ul' items → <ul>…</ul>, 'ol' → <ol>…</ol>,
@@ -1214,7 +1342,10 @@ def _assemble(parts: list[tuple[str, str]]) -> list[tuple[str, str]]:
                 'style="border-left: 4px solid #ccc; padding: 6px 12px; margin: 10px 0; '
                 'background-color: rgba(150, 150, 150, 0.08);"'
             )
-            output.append((f"<blockquote {style}>{''.join(lines)}</blockquote>", "bq"))
+            inner_html = "".join(lines)
+            if _depth < _MAX_BQ_DEPTH:
+                inner_html = _convert_markdown_field(inner_html, _depth=_depth + 1)
+            output.append((f"<blockquote {style}>{inner_html}</blockquote>", "bq"))
             i = j
 
         else:
