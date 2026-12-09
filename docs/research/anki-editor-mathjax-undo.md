@@ -1,5 +1,8 @@
 # Why Cmd+Z can't restore a deleted MathJax element in the Anki editor
 
+> **Archived investigation (pinned to Anki 25.02.5).** For the design spec
+> implementing its workaround, see [`field-snapshot-undo.md`](../field-snapshot-undo.md).
+
 The question: in the Anki desktop editor (25.02.5, macOS, Qt6 webview), deleting
 a rendered MathJax element (the `<anki-mathjax>` custom element shown as an SVG)
 cannot be undone with Cmd+Z — nothing comes back — while deleting plain text
