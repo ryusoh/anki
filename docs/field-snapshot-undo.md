@@ -4,7 +4,7 @@
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Status      | **Design complete, no code written** (2026-07-14). Update this row when a step ships.                                                                  |
 | Goal        | Cmd+Opt+Z restores the current editor field to its previous saved revision — recovering a deleted MathJax formula that native Cmd+Z cannot bring back. |
-| Background  | [anki-editor-mathjax-undo.md](anki-editor-mathjax-undo.md) — read §6 and "Workarounds §4" first; this spec implements that workaround.                 |
+| Background  | [anki-editor-mathjax-undo.md](research/anki-editor-mathjax-undo.md) — read §6 and "Workarounds §4" first; this spec implements that workaround.        |
 | Implementer | A smaller model doing TDD. Read `docs/creating-an-addon.md` BEFORE scaffolding.                                                                        |
 | Diff scope  | New files under `field_snapshot_undo/` only, plus the Status row + checkboxes of THIS file. Zero edits to any other existing file (§8).                |
 
@@ -19,7 +19,7 @@ is unrecoverable with Cmd+Z. However, every field revision reaches Python ~600
 ms after each edit, so a Python-side ring of recent revisions plus a restore
 shortcut gives targeted recovery, including in the Add window. All Anki-side
 claims are already verified and cited in
-[anki-editor-mathjax-undo.md](anki-editor-mathjax-undo.md); do not re-research
+[anki-editor-mathjax-undo.md](research/anki-editor-mathjax-undo.md); do not re-research
 them.
 
 ## §2 Scope — ported / cut (cuts need user sign-off before extending)
