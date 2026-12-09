@@ -124,25 +124,25 @@ If you need to add new data files:
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                     GitHub (Public)                         │
-│  ✅ Anonymized metadata (no flds, no tags)                  │
-│  ✅ Graph structure (nodes, edges - no content)             │
-│  ✅ Code, configs, documentation                            │
+│  - Anonymized metadata (no flds, no tags)                   │
+│  - Graph structure (nodes, edges - no content)              │
+│  - Code, configs, documentation                             │
 └─────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────┐
 │                  Cloudflare R2 (Private)                    │
-│  🔒 Full card content (flds, tags)                          │
-│  🔒 Complete note structures                                │
-│  🔒 R2 staging files                                        │
-│  🔒 Access: API credentials only                            │
+│  - Full card content (flds, tags)                           │
+│  - Complete note structures                                 │
+│  - R2 staging files                                         │
+│  - Access: API credentials only                             │
 └─────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────┐
 │              Security Check (Pre-Commit)                    │
-│  🔍 Scans ALL tracked files                                 │
-│  🔍 Detects private data patterns                           │
-│  🔍 Verifies .gitignore coverage                            │
-│  🔍 BLOCKS commit if private data found                     │
+│  - Scans ALL tracked files                                  │
+│  - Detects private data patterns                            │
+│  - Verifies .gitignore coverage                             │
+│  - BLOCKS commit if private data found                      │
 └─────────────────────────────────────────────────────────────┘
 ```
 
