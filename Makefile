@@ -1,6 +1,6 @@
 .PHONY: help fetch fetch-r2 verify-r2 check precommit precommit-fix fmt fmt-check sync-check docs-check lint lint-js lint-css lint-fix depcheck design-check typecheck-js hooks \
 	quality-py lint-py fmt-py fmt-py-check typecheck security-py install-dev coverage-rank verify mutate-py mutate-js \
-	complexity-py imports-py thinking-check bot-pr-check images
+	complexity-py imports-py thinking-check bot-pr-check images prune-sync-caches
 
 PYTHON := $(if $(wildcard .venv/bin/python3),"$(CURDIR)/.venv/bin/python3",python3)
 NPM := npm
@@ -904,3 +904,6 @@ hooks:
 	@chmod +x .git/hooks/pre-commit
 	@echo "✅ Pre-commit hook installed"
 	@echo "To remove: rm .git/hooks/pre-commit"
+
+prune-sync-caches:
+	$(PYTHON) tools/prune_sync_caches.py prune
