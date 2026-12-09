@@ -1,4 +1,4 @@
-.PHONY: help fetch fetch-r2 verify-r2 check precommit precommit-fix fmt fmt-check sync-check lint lint-js lint-css lint-fix depcheck design-check typecheck-js hooks \
+.PHONY: help fetch fetch-r2 verify-r2 check precommit precommit-fix fmt fmt-check sync-check docs-check lint lint-js lint-css lint-fix depcheck design-check typecheck-js hooks \
 	quality-py lint-py fmt-py fmt-py-check typecheck security-py install-dev coverage-rank verify mutate-py mutate-js \
 	complexity-py imports-py thinking-check bot-pr-check images
 
@@ -77,6 +77,7 @@ help:
 	@echo "  lint           Run JS+CSS+Markdown linters (ESLint/Stylelint/markdownlint) + depcheck + design-check"
 	@echo "  depcheck       JS dependency-structure gate (dependency-cruiser, no cycles)"
 	@echo "  design-check   Validate DESIGN.md tokens and WCAG contrast"
+	@echo "  docs-check     Validate documentation structure, index, and links"
 	@echo "  lint-fix       Auto-fix JS/CSS/Markdown lint issues"
 	@echo "  typecheck-js   JS strict type check (tsc --checkJs on whitelist)"
 	@echo "  quality-py     Python lint/format/type/security/complexity/imports (ruff/black/mypy/bandit/xenon/import-linter)"
@@ -504,7 +505,7 @@ mutate-js:
 # BOTH `precommit` (verify-only, what CI runs) and `precommit-fix` (fix-then-verify)
 # reference this, so they can never silently diverge. Add a gate here once and it
 # applies everywhere; CI runs `make precommit SKIP=1`.
-VERIFY_GATE := fmt-check lint typecheck-js quality-py check sync-check thinking-check bot-pr-check
+VERIFY_GATE := fmt-check lint typecheck-js quality-py check sync-check docs-check thinking-check bot-pr-check
 
 # Output buffering for the parallel verify gate: macOS ships GNU Make 3.81 which
 # lacks --output-sync, so each gate member's output is captured in a log file
@@ -784,6 +785,12 @@ sync-check:
 		exit 1; \
 	}
 	@echo "sync-check: .claude/commands is up to date"
+
+# Documentation-structure gate: two-tier docs layout, kebab-case prose names,
+# docs/README.md coverage, and portable repo-local links. Wired into VERIFY_GATE
+# so CI (`make precommit SKIP=1`) executes it.
+docs-check:
+	@$(PYTHON) tools/doc_structure.py check
 
 # -----------------------------------------------------------------------------
 # Linting
