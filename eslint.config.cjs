@@ -4,6 +4,8 @@ module.exports = [
     {
         ignores: [
             '.claude/**',
+            // Gitignored agent cache (sibling-repo sync copies) — not lint targets
+            '.agents/state/**',
             '.venv/**',
             'node_modules/**',
             'coverage/**',
