@@ -1,5 +1,29 @@
 name: Auto-Merge Dependabot PRs
 
+# This workflow is correct as written; it also needs three one-time repo
+# settings or every run dies silently:
+#
+# 1. Actions event policy allowing `pull_request_target` FOR THIS FILE.
+#    GitHub blocks pull_request_target by default in public repos since
+#    2026-12-02. Every run since 2026-12-08 has died as startup_failure:
+#    zero jobs, no logs — read that pattern as "the platform refused",
+#    not "the YAML is broken".
+#    Fix (repo admin, one time):
+#      gh api -X POST repos/ryusoh/anki/actions/policies \
+#        -H "Accept: application/vnd.github+json" \
+#        -H "X-GitHub-Api-Version: 2026-03-10" \
+#        -f name="Allow pull_request_target for dependabot auto-merge" \
+#        -f 'conditions[workflow_path][include][]=.github/workflows/auto-merge-dependabot.yml' \
+#        -f 'rules[][type]=restrict_action_events' \
+#        -f 'rules[][parameters][allowed_events][]=pull_request_target'
+# 2. Settings > General > "Allow auto-merge" (gh pr merge --auto) — without
+#    it the step below exits 1 by design.
+# 3. Settings > Actions > General > "Allow GitHub Actions to create and
+#    approve pull requests" (gh pr review --approve with GITHUB_TOKEN).
+#
+# Safe under pull_request_target: it executes no PR-controlled code — the
+# steps only call the gh CLI against the PR URL.
+
 on:
   pull_request_target:
     branches: [main]
