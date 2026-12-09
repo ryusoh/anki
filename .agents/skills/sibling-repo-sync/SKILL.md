@@ -27,6 +27,18 @@ lint typecheck-js quality-py check sync-check thinking-check bot-pr-check`,
   `scripts/agents/check_commit_message.py` — keep commit-title guidance generic
   per target `AGENTS.md`. Jules routines were retired across all four repos in
   November 2026.
+- **Lint targets must never include gitignored cache dirs** (`.agents/state/`
+  holds sibling-repo sync copies; a gate that globs them lints another repo's
+  files — fund's markdownlint went red this way on 2026-12-09). Current
+  protections: `fund` — `.markdownlint-cli2.jsonc` `gitignore: true` (CLI2
+  ignores `.markdownlintignore`), plus `.agents/state/**` in
+  `eslint.config.cjs`/`.stylelintignore`; `ryusoh.github.io` — CLI-glob
+  `"#.agents/state/**"`, same eslint ignore, `.agents/state/` in
+  `.prettierignore`; `anki` — md tools take `git ls-files` lists, prettier
+  uses `--ignore-path .gitignore`, plus `.agents/state/**` in
+  `eslint.config.cjs`; `networking` — no md linter, `.prettierignore` covers
+  `.agents/state/`. When adding a gate, prefer gitignore-aware targeting or an
+  explicit ignore entry for `.agents/state/`.
 - This skill exists in all four repos with perspective flipped to the home
   repo; sync improvements to this skill back to the other three copies.
 
