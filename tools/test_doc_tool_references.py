@@ -58,6 +58,7 @@ def test_core_infrastructure_tools_exist():
         "tools/gate_guard.py",
         "tools/check_thinking_comments.py",
         "tools/sync_commands.py",
+        "tools/doc_structure.py",
         "tools/coverage_rank.py",
         "tools/dump_field.py",
         "tools/node_test_runner.mjs",

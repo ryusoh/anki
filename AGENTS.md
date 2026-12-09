@@ -124,6 +124,7 @@ marked "visual review required by a human."
 | Lint (JS + CSS + Markdown + depcheck + design-check)                     | `make lint`                            |
 | JS dependency-structure gate (dependency-cruiser)                        | `make depcheck`                        |
 | Validate DESIGN.md tokens & WCAG contrast                                | `make design-check`                    |
+| Documentation structure, index, and link audit                           | `make docs-check`                      |
 | Auto-fix lint findings                                                   | `make lint-fix`                        |
 | Format JS/CSS/**MD**/JSON/HTML (Prettier)                                | `make fmt`                             |
 | Scoped, fast Python test (tight loop, no coverage)                       | `make test-py SUITE=<addon>/tests`     |
@@ -174,11 +175,11 @@ marked "visual review required by a human."
   generators. `tests/` — root-level node tests (`*.test.cjs` / `*.test.mjs`).
 - `tools/` — repository tooling (`gate_guard.py`, `check_thinking_comments.py`,
   `check_md_boxes.py`, `check_md_latex.py`, `sync_commands.py`,
-  `coverage_rank.py`, `dump_field.py`, `query_collection.py`, `task_harness.py`,
-  etc.); script references in agent docs and skills are checked by
-  `tools/test_doc_tool_references.py`.
+  `doc_structure.py` (`make docs-check`), `coverage_rank.py`, `dump_field.py`,
+  `query_collection.py`, `task_harness.py`, etc.); script references in agent
+  docs and skills are checked by `tools/test_doc_tool_references.py`.
 - `docs/` — subsystem how-tos and gotchas (every doc is linked from
-  `docs/README.md`).
+  `docs/README.md`; `make docs-check` enforces structure, naming, and links).
 
 ## Gotchas & skills
 

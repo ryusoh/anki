@@ -125,6 +125,21 @@ regression (complexity-reduction refactors work the backlog down):
   the measured ranks. Find targets with
   `.venv/bin/python3 -m radon cc <dirs> -s -n B`.
 
+## Documentation-structure gate (`make docs-check`)
+
+`make docs-check` runs `tools/doc_structure.py check`, a stdlib-only audit of
+living documentation. It enforces the `docs/*.md` plus `docs/research/**/*.md`
+layout, lowercase kebab-case prose filenames, `docs/README.md` coverage,
+resolvable repo-local Markdown links, and portable citations (no
+machine-specific `file://` links outside code examples). Historical research
+prose remains readable but is not treated as a live link contract. The gate is
+part of `VERIFY_GATE`, so both `make precommit SKIP=1` and `precommit-fix`
+execute it. Measured zero violations on the existing docs tree; a broken-link
+probe fails the gate and `git restore` returns it to green.
+`tools/doc_structure.py move` provides a dry-run-by-default move
+command that rewrites repo-local references and relative links. Tests live in
+`tools/test_doc_structure.py`.
+
 ## Stream-of-consciousness gate
 
 `make thinking-check` (part of `VERIFY_GATE`) deterministically enforces

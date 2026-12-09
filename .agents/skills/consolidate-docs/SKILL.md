@@ -1,6 +1,6 @@
 ---
 name: consolidate-docs
-description: Audit and consolidate repo Markdown docs — extract concise living specs under docs/, update docs/README.md, archive point-in-time findings to docs/research/, update cross-references, and verify gates. Use when docs feel scattered, duplicated, or drifted from live code.
+description: Audit and consolidate repo Markdown docs — keep every living docs/*.md guide linked from docs/README.md, archive point-in-time findings to docs/research/, move docs with deterministic reference rewriting, enforce naming and portable links, and verify gates. Use when docs feel scattered, duplicated, or drifted from live code.
 argument-hint: "[optional scope, e.g. 'graph' or 'all']"
 ---
 
@@ -9,23 +9,35 @@ argument-hint: "[optional scope, e.g. 'graph' or 'all']"
 Keep `docs/` crisp under a two-tier documentation structure:
 
 - **`docs/` (top-level):** Lean living addon specs, pipeline guides, and repo
-  runbooks (every top-level `docs/*.md` file must be linked in
-  `docs/README.md`).
+  runbooks. Every top-level `docs/*.md` file must be linked from
+  `docs/README.md`.
 - **`docs/research/`:** Point-in-time investigation findings, superseded
   designs, and archived work-order history (create `docs/research/` when first
   archiving).
 
 Optional scope from user: `{{args}}`.
 
-## 1. Fast single-pass inventory
+## 1. Audit the current structure
 
-Run one in-memory Python scan over `git ls-files` instead of spawning per-file
-`git grep` loops (keeps the audit `<1s`):
+Run the deterministic gate before editing:
+
+```bash
+make docs-check
+```
+
+It validates the two-tier layout, lowercase kebab-case prose filenames,
+`docs/README.md` coverage, repo-local Markdown links in living documentation,
+and portable citations (machine-specific `file://` links are rejected outside
+code examples). Historical `docs/research/` prose remains readable but is not
+treated as a live link contract.
+
+For content inventory, run one in-memory Python scan over `git ls-files`
+instead of spawning per-file `git grep` loops:
 
 ```bash
 python3 -c '
 import glob, os, subprocess
-paths = sorted(glob.glob("docs/*.md") + glob.glob("docs/research/*.md"))
+paths = sorted(glob.glob("docs/**/*.md", recursive=True))
 tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True).stdout.splitlines()
 corpus = {}
 for t in tracked:
@@ -49,9 +61,9 @@ for p in paths:
 ```
 
 If `{{args}}` narrows the scope, focus on the matching cluster; otherwise audit
-all top-level `docs/*.md` files.
+the complete docs tree.
 
-## 2. Classify into the two-tier architecture
+## 2. Classify by lifetime and audience
 
 1. **Keep at top-level `docs/`:** Focused living guides, architecture specs,
    and `docs/gotchas.md` / `docs/lint-and-quality.md`.
@@ -69,23 +81,34 @@ all top-level `docs/*.md` files.
 Present the classification table and confirm with the user before moving or
 deleting files unless they already asked to execute directly.
 
-## 3. Anki doc gates & reference updates
+## 3. Move with deterministic reference rewriting
 
-- Use plain `mv` and `rm` (not `git mv` / `git rm`) when leaving changes unstaged
-  for user review.
-- **Update `docs/README.md` (`tests/test_docs_index.py`):** Every top-level
-  `docs/*.md` file (except `README.md`) must have a `- [...](<name>.md)` link
-  in `docs/README.md`, and `docs/README.md` must have zero dangling links.
-- **Jekyll 3.10 Liquid guard (`tests/test_docs_liquid_guard.py`):** Any
-  Pages-visible markdown file (outside dot-directories) must contain zero bare
-  double-opening-brace spans — wrap template examples in Liquid raw/endraw tags
-  or reword prose.
-- Grep repo-wide for every moved or deleted filename (`git grep -n -E '<pat>'`),
-  checking `Makefile`, `.github/workflows/`, `AGENTS.md`, `DESIGN.md`,
-  `.agents/skills/*/SKILL.md`, `docs/README.md`, `docs/*.md`, and
-  `tools/test_doc_tool_references.py`.
-- Run `python3 tools/sync_commands.py` after any edit under `.agents/skills/` so
-  `.claude/commands/` stays fresh.
+Do not hand-edit references one file at a time. Preview each move, review the
+reported files, then apply it:
+
+```bash
+python3 tools/doc_structure.py move OLD_PATH NEW_PATH
+python3 tools/doc_structure.py move OLD_PATH NEW_PATH --apply
+```
+
+Use repository-relative paths under `docs/` or `docs/research/`. The utility
+moves without staging, rewrites tracked literal paths and relative Markdown
+links, preserves external HTTP URLs and fragments, and refuses missing sources,
+collisions, invalid names, and unsupported directories. Update
+`docs/README.md` whenever a living document is added, moved, renamed, or
+retired. For deletions, use plain `rm`, preserve durable facts, then run
+`make docs-check` and inspect every reported stale reference.
+
+Keep these existing Anki gates green:
+
+- **`docs/README.md` coverage:** every top-level `docs/*.md` file except
+  `README.md` must have a `- [...](<name>.md)` link.
+- **Jekyll 3.10 Liquid guard (`tests/test_docs_liquid_guard.py`):** Pages-visible
+  markdown must contain zero bare double-opening-brace spans; wrap template
+  examples in Liquid raw/endraw tags or reword prose.
+
+Run `python3 tools/sync_commands.py` after any edit under `.agents/skills/` so
+`.claude/commands/` stays fresh.
 
 ## 4. Format and verify gates
 
@@ -97,9 +120,10 @@ deleting files unless they already asked to execute directly.
   - `./node_modules/.bin/prettier --write <files>`
   - `npx markdownlint-cli --fix <files>` (or `make lint-md-fix`)
 - Run targeted checks first:
+  - `make docs-check`
   - `make sync-check`
   - `make design-check` (if `DESIGN.md` changed)
-  - `pytest tools/test_skills.py tools/test_doc_tool_references.py tests/test_docs_index.py tests/test_docs_liquid_guard.py -q`
+  - `pytest tools/test_doc_structure.py tools/test_skills.py tools/test_doc_tool_references.py tests/test_docs_index.py tests/test_docs_liquid_guard.py -q`
 - Run the CI gate solo: `make precommit SKIP=1` (never run
   `make precommit-fix YOLO=1` when leaving changes unstaged, as it runs
   `git add -A`).
