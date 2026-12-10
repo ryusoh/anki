@@ -106,7 +106,9 @@ another repo):
    with the fewest strict errors (check the full-repo scan by temporarily
    setting `include` to `["js/types/*.d.ts", "js/**/*.js"]` with `js/vendor`
    excluded, tally errors per file, then delete the temp config before
-   committing).
+   committing). The temp config must live in the **repo root**: `extends`
+   resolves relative to the config file's own directory, so a config in
+   `/tmp` fails to find `./jsconfig.json` and reports "No inputs found".
 2. Add that file's path to `include` in `jsconfig.json`.
 3. Fix every strict error with JSDoc (`@param`, `@returns`, `@typedef`) —
    never suppress.
