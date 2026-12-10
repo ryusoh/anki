@@ -29,6 +29,14 @@ interface Window {
   reviewStatsData?: {
     reviews: any[];
   };
+  customStatsData?: {
+    futureDue?: Array<{ day: number; mature?: number; young?: number }>;
+    futureDueByDeck?: Record<
+      string,
+      Array<{ day: number; mature?: number; young?: number }>
+    >;
+  };
+  initCustomStats?: (data?: unknown) => boolean;
   cursorInstances?: {
     cursor?: unknown;
   };

@@ -12,6 +12,63 @@ import {
 
 const Chart = window.Chart;
 
+/**
+ * Chart.js instance surface used by this module (see legendToggle.js).
+ * @typedef {import("#js/commands/legendToggle.js").ChartInstance} ChartInstance
+ */
+
+/**
+ * One day's review statistics as exported from the stats payload. Fields
+ * the chart code reads with `|| 0` are optional; `date`/`time`/`retention`
+ * are assumed present wherever they are used bare.
+ * @typedef {Object} ReviewEntry
+ * @property {string} date
+ * @property {number} time
+ * @property {number} retention
+ * @property {number} [day]
+ * @property {number} [count]
+ * @property {number} [mature]
+ * @property {number} [young]
+ * @property {number} [learn]
+ * @property {number} [relearn]
+ * @property {number} [time_mature]
+ * @property {number} [time_young]
+ * @property {number} [time_learn]
+ * @property {number} [time_relearn]
+ * @property {number} [time_filtered]
+ * @property {number} [again]
+ * @property {number} [hard]
+ * @property {number} [good]
+ * @property {number} [easy]
+ * @property {number} [review]
+ * @property {number} [filtered]
+ */
+
+/**
+ * The `window.reviewStatsData` payload shape this module consumes.
+ * @typedef {Object} ReviewStatsPayload
+ * @property {ReviewEntry[]} [reviews]
+ * @property {Object<string, ReviewEntry[]>} [reviewsByDeck]
+ */
+
+/**
+ * Result of {@link getReviewStatsData} in by-deck mode.
+ * @typedef {Object} ByDeckStatsData
+ * @property {string[]} dates
+ * @property {Object<string, ReviewEntry[]>} byDeck
+ * @property {ReviewEntry[]} global
+ * @property {Object<string, {count: number, time: number}>} preSliceSumsByDeck
+ * @property {number} preSliceGlobalTime
+ * @property {Object<string, ReviewEntry[]>} allTimeByDeck
+ */
+
+/**
+ * Result of {@link getReviewStatsData} in global mode: the sliced entries
+ * plus the pre-slice totals attached for cumulative rendering.
+ * @typedef {ReviewEntry[] & { preSliceSum?: Record<string, number> }} GlobalReviewSlice
+ */
+
+/** @type {ChartInstance | null} */
 let reviewsChart = null;
 
 export function destroyCharts() {
@@ -24,6 +81,8 @@ export function destroyCharts() {
 /**
  * Index window [start, end) of entries with from <= date <= to.
  * Entries are sorted ascending by date; linear scan is fine (~2.3k entries).
+ * @param {ReviewEntry[]} entries
+ * @param {{ kind: "calendar", from: string | null, to: string | null, label: string }} spec
  */
 function calendarSliceBounds(entries, spec) {
   let start = 0;
@@ -42,6 +101,8 @@ function calendarSliceBounds(entries, spec) {
 /**
  * Resolve a range token into an index window [start, end) over
  * date-sorted entries. Shared by the global and by-deck branches below.
+ * @param {ReviewEntry[]} entries
+ * @param {string} rangeKey
  */
 function resolveSliceWindow(entries, rangeKey) {
   const spec = parseRangeSpec(rangeKey);
@@ -57,6 +118,11 @@ function resolveSliceWindow(entries, rangeKey) {
   return calendarSliceBounds(entries, spec);
 }
 
+/**
+ * @param {ReviewStatsPayload} payload
+ * @param {string} rangeKey
+ * @returns {ByDeckStatsData}
+ */
 function getByDeckReviewStats(payload, rangeKey) {
   const byDeckData = payload.reviewsByDeck || {};
   // Extract dates from global to ensure all dates are present
@@ -75,9 +141,12 @@ function getByDeckReviewStats(payload, rangeKey) {
   const preSliceGlobalTime = 0;
 
   // For each deck, construct an array matching targetDates
+  /** @type {Object<string, ReviewEntry[]>} */
   const processedByDeck = {};
+  /** @type {Object<string, {count: number, time: number}>} */
   const preSliceSumsByDeck = {};
   for (const [deckName, deckEntries] of Object.entries(byDeckData)) {
+    /** @type {Map<string, ReviewEntry>} */
     const entryMap = new Map();
     let preSliceCount = 0;
     let preSliceTime = 0;
@@ -95,17 +164,20 @@ function getByDeckReviewStats(payload, rangeKey) {
 
     // Bolt: Use a pre-allocated array and a native for loop to initialize padded entries.
     // Doing this minimizes Date instantiations and object allocations compared to .map() chains.
+    /** @type {ReviewEntry[]} */
     const paddedEntries = new Array(targetDates.length);
     for (let i = 0, len = targetDates.length; i < len; i++) {
       const date = targetDates[i];
-      if (entryMap.has(date)) {
-        paddedEntries[i] = entryMap.get(date);
+      const found = entryMap.get(date);
+      if (found) {
+        paddedEntries[i] = found;
       } else {
         // Empty entry
         paddedEntries[i] = {
           date: date,
           count: 0,
           time: 0,
+          retention: 0,
           time_mature: 0,
           time_young: 0,
           time_learn: 0,
@@ -137,7 +209,13 @@ function getByDeckReviewStats(payload, rangeKey) {
   };
 }
 
+/**
+ * @param {string} [rangeKey]
+ * @param {boolean} [byDeck]
+ * @returns {ByDeckStatsData | GlobalReviewSlice}
+ */
 export function getReviewStatsData(rangeKey = DEFAULT_RANGE, byDeck = false) {
+  /** @type {ReviewStatsPayload} */
   const payload = window.reviewStatsData || {};
 
   if (byDeck) {
@@ -149,8 +227,11 @@ export function getReviewStatsData(rangeKey = DEFAULT_RANGE, byDeck = false) {
     allData,
     rangeKey,
   );
-  const slice = allData.slice(sliceIndex, sliceEnd);
+  const slice = /** @type {GlobalReviewSlice} */ (
+    allData.slice(sliceIndex, sliceEnd)
+  );
 
+  /** @type {Record<string, number>} */
   const preSliceSum = {
     mature: 0,
     young: 0,
@@ -195,11 +276,22 @@ const DECK_COLORS = [
   "hsla(25,  90%, 65%, 0.85)", // Peach
 ];
 
+/**
+ * @param {number} index
+ */
 export function getDeckColor(index) {
   return DECK_COLORS[index % DECK_COLORS.length];
 }
 
+/**
+ * Group decks by their top-level name and order them by total activity.
+ * Also used by the due chart, whose entries carry `day` instead of `date`.
+ * @param {Object<string, Array<{time?: number, count?: number, mature?: number, young?: number}>>} byDeckData
+ * @param {boolean} showTime
+ * @returns {{deckName: string, groupIndex: number, subIndex: number, totalInGroup: number}[]}
+ */
 export function groupAndSortDecks(byDeckData, showTime) {
+  /** @type {Object<string, {total: number, subDecks: {deckName: string, total: number}[]}>} */
   const groups = {};
 
   // Group by top-level deck name
@@ -232,7 +324,8 @@ export function groupAndSortDecks(byDeckData, showTime) {
 
   // Sort groups by descending total
   const sortedGroups = Object.keys(groups).sort(
-    (a, b) => groups[b].total - groups[a].total,
+    (/** @type {string} */ a, /** @type {string} */ b) =>
+      groups[b].total - groups[a].total,
   );
 
   const result = [];
@@ -241,7 +334,10 @@ export function groupAndSortDecks(byDeckData, showTime) {
   for (const topLevel of sortedGroups) {
     const group = groups[topLevel];
     // Sort sub-decks within group by descending total
-    group.subDecks.sort((a, b) => b.total - a.total);
+    group.subDecks.sort(
+      (/** @type {{total: number}} */ a, /** @type {{total: number}} */ b) =>
+        b.total - a.total,
+    );
 
     let subIndex = 0;
     for (const subDeck of group.subDecks) {
@@ -259,6 +355,11 @@ export function groupAndSortDecks(byDeckData, showTime) {
   return result;
 }
 
+/**
+ * @param {number} groupIndex
+ * @param {number} subIndex
+ * @param {number} totalInGroup
+ */
 export function getGroupedDeckColor(groupIndex, subIndex, totalInGroup) {
   const baseColor = DECK_COLORS[groupIndex % DECK_COLORS.length];
 
@@ -296,13 +397,23 @@ export function getGroupedDeckColor(groupIndex, subIndex, totalInGroup) {
   return `hsla(${Math.round(h)}, ${Math.round(newS)}%, ${Math.round(l)}%, ${a})`;
 }
 
+/**
+ * @param {ByDeckStatsData | GlobalReviewSlice} data
+ * @param {boolean} byDeck
+ */
 function hasReviewChartData(data, byDeck) {
   if (byDeck) {
-    return data && data.dates && data.dates.length > 0;
+    const deckData = /** @type {ByDeckStatsData} */ (data);
+    return !!(deckData && deckData.dates && deckData.dates.length > 0);
   }
   return Array.isArray(data) && data.length > 0;
 }
 
+/**
+ * @param {string} deckName
+ * @param {string} color
+ * @param {number} datasetIndex
+ */
 function buildByDeckLegendSpan(deckName, color, datasetIndex) {
   const span = document.createElement("span");
   span.setAttribute("data-dataset-index", datasetIndex.toString());
@@ -321,6 +432,13 @@ const CATEGORY_STYLES = {
   Learn: { bg: "rgba(240, 185, 11, 0.85)", solid: "rgba(240, 185, 11, 1)" },
 };
 
+/**
+ * @param {string} name
+ * @param {Array<string | number>} seriesData
+ * @param {{bg: string, solid: string}} style
+ * @param {Object<string, unknown>} baselineParams
+ * @param {boolean} isCumulative
+ */
 function buildCategoryDataset(
   name,
   seriesData,
@@ -341,6 +459,9 @@ function buildCategoryDataset(
   };
 }
 
+/**
+ * @param {HTMLElement | null} legend
+ */
 function buildGlobalLegend(legend) {
   if (!legend) return;
   legend.textContent = "";
@@ -369,6 +490,10 @@ function buildGlobalLegend(legend) {
 /**
  * Per-category value transform: hours when cumulative, minutes for
  * showTime, raw counts otherwise.
+ * @param {number | undefined} timeValue
+ * @param {number | undefined} countValue
+ * @param {boolean} showTime
+ * @param {boolean} isCumulative
  */
 function transformCategoryValue(timeValue, countValue, showTime, isCumulative) {
   if (showTime) {
@@ -382,12 +507,22 @@ function transformCategoryValue(timeValue, countValue, showTime, isCumulative) {
 /**
  * Starting running sum for a category: the pre-slice contribution in the
  * active unit, or 0 for non-cumulative views.
+ * @param {number} countValue
+ * @param {number} timeValue
+ * @param {boolean} showTime
+ * @param {boolean} isCumulative
  */
 function initialSum(countValue, timeValue, showTime, isCumulative) {
   if (!isCumulative) return 0;
   return showTime ? Number((timeValue / 3600).toFixed(1)) : countValue;
 }
 
+/**
+ * @param {ReviewEntry[]} data
+ * @param {Record<string, number>} preSumObj
+ * @param {boolean} showTime
+ * @param {boolean} isCumulative
+ */
 function computeGlobalSeries(data, preSumObj, showTime, isCumulative) {
   // Bolt: Replace multiple array maps with a single loop to reduce O(N) array allocations and GC pressure
   const totalTimes = new Array(data.length);
@@ -479,6 +614,12 @@ function computeGlobalSeries(data, preSumObj, showTime, isCumulative) {
   return { totalTimes, matureData, youngData, learnData, relearnData };
 }
 
+/**
+ * @param {GlobalReviewSlice} data
+ * @param {boolean} showTime
+ * @param {boolean} isCumulative
+ * @param {HTMLElement | null} legend
+ */
 function prepareGlobalChartData(data, showTime, isCumulative, legend) {
   // Normal mature/young/etc
   buildGlobalLegend(legend);
@@ -555,6 +696,14 @@ function prepareGlobalChartData(data, showTime, isCumulative, legend) {
   return { labels, datasets, totalTimes: series.totalTimes };
 }
 
+/**
+ * @param {{deckName: string, groupIndex: number, subIndex: number, totalInGroup: number}} deckInfo
+ * @param {ByDeckStatsData} data
+ * @param {boolean} showTime
+ * @param {boolean} isCumulative
+ * @param {number} radius
+ * @param {boolean} isDense
+ */
 function buildDeckDataset(
   deckInfo,
   data,
@@ -648,12 +797,20 @@ function buildDeckDataset(
   };
 }
 
+/**
+ * @param {ByDeckStatsData} data
+ * @param {boolean} showTime
+ * @param {boolean} isCumulative
+ * @param {HTMLElement | null} legend
+ */
 function prepareByDeckChartData(data, showTime, isCumulative, legend) {
   const labels = data.dates;
   const isDense = labels.length > 100;
   const radius = isDense ? 0 : 4;
   // Bolt: Use pre-allocated array and single loop instead of chained maps
+  /** @type {number[]} */
   const totalTimes = new Array(data.global.length);
+  /** @type {Object<string, unknown>[]} */
   const datasets = [];
   let runSum = isCumulative
     ? data.preSliceGlobalTime
@@ -713,13 +870,22 @@ function prepareByDeckChartData(data, showTime, isCumulative, legend) {
   return { labels, datasets, totalTimes };
 }
 
+/**
+ * @param {ByDeckStatsData | GlobalReviewSlice} data
+ * @param {boolean} [showTime]
+ * @param {boolean} [byDeck]
+ * @param {boolean} [isCumulative]
+ * @returns {{success: boolean, error?: string}}
+ */
 export function renderReviewsChart(
   data,
   showTime = false,
   byDeck = false,
   isCumulative = false,
 ) {
-  const canvas = document.getElementById("runningAmountCanvas");
+  const canvas = /** @type {HTMLCanvasElement | null} */ (
+    document.getElementById("runningAmountCanvas")
+  );
   const section = document.getElementById("runningAmountSection");
   const legend = document.getElementById("chartLegend");
 
@@ -751,8 +917,18 @@ export function renderReviewsChart(
   const ctx = canvas.getContext("2d");
 
   const { labels, datasets, totalTimes } = byDeck
-    ? prepareByDeckChartData(data, showTime, isCumulative, legend)
-    : prepareGlobalChartData(data, showTime, isCumulative, legend);
+    ? prepareByDeckChartData(
+        /** @type {ByDeckStatsData} */ (data),
+        showTime,
+        isCumulative,
+        legend,
+      )
+    : prepareGlobalChartData(
+        /** @type {GlobalReviewSlice} */ (data),
+        showTime,
+        isCumulative,
+        legend,
+      );
 
   try {
     reviewsChart = new Chart(ctx, {
@@ -807,14 +983,16 @@ export function renderReviewsChart(
             titleFont: { family: "JetBrains Mono, monospace", size: 12 },
             bodyFont: { family: "JetBrains Mono, monospace", size: 11 },
             callbacks: {
-              title: (items) => {
+              title: (/** @type {{label: string}[]} */ items) => {
                 let title = "";
                 for (let i = 0; i < items.length; i++) {
                   title += (i > 0 ? "\n" : "") + items[i].label;
                 }
                 return title;
               },
-              label: (ctx) => {
+              label: (
+                /** @type {{raw: string | number, dataIndex: number, dataset: {label: string}}} */ ctx,
+              ) => {
                 const unit = isCumulative ? "h" : "min";
                 if (showTime) {
                   return `${ctx.dataset.label}: ${ctx.raw} ${unit}`;
@@ -830,13 +1008,14 @@ export function renderReviewsChart(
     });
   } catch (error) {
     console.error("Failed to render reviews chart:", error);
+    const message = /** @type {Error} */ (error).message;
     const empty = document.getElementById("runningAmountEmpty");
     if (empty) {
       empty.style.display = "block";
-      empty.textContent = "Chart rendering failed: " + error.message;
+      empty.textContent = "Chart rendering failed: " + message;
     }
     section.classList.remove("is-hidden");
-    return { success: false, error: error.message };
+    return { success: false, error: message };
   }
 
   section.classList.remove("is-hidden");
@@ -874,7 +1053,7 @@ export function showReviews(
     if (isCumulative) modeText = "cumulative " + modeText;
     return `Rendered review ${modeText}history chart (${rangeText}).`;
   }
-  return result.error;
+  return /** @type {string} */ (result.error);
 }
 
 export function getReviewsHelp() {

@@ -32,7 +32,20 @@
     "js/utils/timeRange.js",
     "js/ui/magnetic_nav.js",
     "js/commands/zoom.js",
-    "js/utils/trie.js"
+    "js/utils/trie.js",
+    "js/config.js",
+    "js/ui/icon_font_ready.js",
+    "js/commands/retention.js",
+    "js/commands/reviews.js",
+    "js/commands/due.js",
+    "js/commands/handler.js",
+    "js/terminal.js",
+    "js/quantum_shader.js",
+    "js/nav_prefetch.js",
+    "js/ui/liquidGlassRefraction.js",
+    "js/ambient/sketch.js",
+    "js/graph/graph.js",
+    "js/ui/tableGlassEffect.js"
   ],
   "exclude": ["node_modules", "js/vendor"]
 }

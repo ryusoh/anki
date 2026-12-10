@@ -12,11 +12,53 @@ if (GRAPH_BACKGROUND_IMAGE.enabled) {
 }
 
 // --- INITIAL UI ---
-const loading = document.getElementById("loading");
+const loading = /** @type {HTMLElement} */ (document.getElementById("loading"));
 
 // --- DATA LOADING ---
+/**
+ * Node shape after (optional) short-key remapping; `l`/`d`/`p`/`s` are the
+ * short keys used by the public anonymized export.
+ * @typedef {Object} GraphNode
+ * @property {string | number} id
+ * @property {string} label
+ * @property {string} deck
+ * @property {number} pagerank
+ * @property {number} size
+ * @property {number} [x]
+ * @property {number} [y]
+ * @property {number} [z]
+ * @property {string} [l]
+ * @property {string} [d]
+ * @property {number} [p]
+ * @property {number} [s]
+ */
+
+/**
+ * @typedef {Object} GraphLink
+ * @property {string | number} [source]
+ * @property {string | number} [s]
+ * @property {string | number} [target]
+ * @property {string | number} [t]
+ * @property {number} [weight]
+ * @property {number} [w]
+ */
+
+/**
+ * @typedef {Object} GraphData
+ * @property {GraphNode[]} nodes
+ * @property {GraphLink[]} links
+ */
+
+/**
+ * @typedef {Object} HistoryData
+ * @property {string[]} dates
+ * @property {Object<string, (string | number)[]>} history
+ */
+
+/** @type {GraphData} */
 let data;
-let historyData;
+/** @type {HistoryData | null} */
+let historyData = null;
 try {
   let graphUrl = "/graph/graph_data.json";
   let historyUrl = "/graph/history_data.json";
@@ -46,10 +88,10 @@ try {
       const n = data.nodes[i];
       newNodes[i] = {
         id: n.id,
-        label: n.l,
-        deck: n.d,
-        pagerank: n.p,
-        size: n.s,
+        label: /** @type {string} */ (n.l),
+        deck: /** @type {string} */ (n.d),
+        pagerank: /** @type {number} */ (n.p),
+        size: /** @type {number} */ (n.s),
         x: n.x,
         y: n.y,
         z: n.z,
@@ -79,7 +121,7 @@ try {
   errDiv.textContent = "Failed to load graph data";
   const br = document.createElement("br");
   const small = document.createElement("small");
-  small.textContent = e.message;
+  small.textContent = /** @type {Error} */ (e).message;
   errDiv.appendChild(br);
   errDiv.appendChild(small);
   loading.appendChild(errDiv);
@@ -88,11 +130,13 @@ try {
 
 const nodeCount = data.nodes.length;
 // Bolt: Fast single-pass set instantiation without O(N) intermediate array allocation
+/** @type {Set<string>} */
 const deckSet = new Set();
 for (let i = 0; i < nodeCount; i++) {
   deckSet.add(data.nodes[i].deck);
 }
 const uniqueDecks = Array.from(deckSet);
+/** @type {Map<string, import("three").Color>} */
 const deckColorCache = new Map();
 
 const fallbackColor = new THREE.Color("#4facfe");
@@ -110,6 +154,8 @@ const LIVE_COLOR_MAP = [
 
 /**
  * Robust HSLA string to THREE.Color converter
+ * @param {string} hslaStr
+ * @returns {import("three").Color}
  */
 function parseHSLAToColor(hslaStr) {
   const match = hslaStr.match(
@@ -123,6 +169,7 @@ function parseHSLAToColor(hslaStr) {
 }
 
 // 1. Calculate Deck Weights (Node counts) to match Terminal Sorting
+/** @type {Record<string, number>} */
 const deckWeights = {};
 data.nodes.forEach((n) => {
   deckWeights[n.deck] = (deckWeights[n.deck] || 0) + 1;
@@ -138,6 +185,7 @@ sortedDecks.forEach((deckName, i) => {
 });
 
 // Build adjacency
+/** @type {Map<string, {target: string, weight: number}[]>} */
 const adjacency = new Map();
 if (data.links) {
   data.links.forEach((l) => {
@@ -145,8 +193,14 @@ if (data.links) {
       t = String(l.target).trim();
     if (!adjacency.has(s)) adjacency.set(s, []);
     if (!adjacency.has(t)) adjacency.set(t, []);
-    adjacency.get(s).push({ target: t, weight: l.weight || 1 });
-    adjacency.get(t).push({ target: s, weight: l.weight || 1 });
+    /** @type {{target: string, weight: number}[]} */ (adjacency.get(s)).push({
+      target: t,
+      weight: l.weight || 1,
+    });
+    /** @type {{target: string, weight: number}[]} */ (adjacency.get(t)).push({
+      target: s,
+      weight: l.weight || 1,
+    });
   });
 }
 
@@ -198,7 +252,9 @@ renderer.domElement.addEventListener("dblclick", () => {
 });
 
 // --- SHARED BUFFERS & MAPS ---
+/** @type {Map<string, {x: number, y: number, z: number, size: number}>} */
 const nodeMap = new Map();
+/** @type {Map<string, import("three").Color>} */
 const nodeColorMap = new Map();
 const positions = new Float32Array(nodeCount * 3);
 const layoutScale = 0.5; // Controls how much HUBS are pulled together
@@ -208,7 +264,7 @@ const deckCentroids = new Map();
 const deckCounts = new Map();
 uniqueDecks.forEach((d) => deckCentroids.set(d, new THREE.Vector3(0, 0, 0)));
 data.nodes.forEach((n) => {
-  const c = deckCentroids.get(n.deck);
+  const c = /** @type {import("three").Vector3} */ (deckCentroids.get(n.deck));
   c.x += n.x || 0;
   c.y += n.y || 0;
   c.z += n.z || 0;
@@ -245,6 +301,7 @@ data.nodes.forEach((node, i) => {
   nodeColorMap.set(idStr, c);
 });
 
+/** @type {Map<string, string>} */
 const nodeDeckMap = new Map();
 data.nodes.forEach((n) => nodeDeckMap.set(String(n.id).trim(), n.deck));
 
@@ -437,9 +494,19 @@ const hiLines = new THREE.LineSegments(hiEdgeGeom, hiEdgeMat);
 scene.add(hiLines);
 
 // --- TIMELINE ACTION ---
-const slider = document.getElementById("timeline-slider");
-const dateDisplay = document.getElementById("date-display");
+const slider = /** @type {HTMLInputElement | null} */ (
+  document.getElementById("timeline-slider")
+);
+const dateDisplay = /** @type {HTMLElement | null} */ (
+  document.getElementById("date-display")
+);
 
+/**
+ * @param {string} id
+ * @param {Node} parent
+ * @param {Node | null} beforeEl
+ * @returns {HTMLElement}
+ */
 function createLabel(id, parent, beforeEl) {
   const el = document.createElement("div");
   el.id = id;
@@ -448,6 +515,10 @@ function createLabel(id, parent, beforeEl) {
   return el;
 }
 
+/**
+ * @param {Set<string>} activeSet
+ * @returns {Set<string>}
+ */
 function computeDegree1(activeSet) {
   const degree1 = new Set();
   for (const id of activeSet) {
@@ -462,6 +533,14 @@ function computeDegree1(activeSet) {
   return degree1;
 }
 
+/**
+ * @param {string} id
+ * @param {number} idx
+ * @param {number} colorScale
+ * @param {number} sizeScale
+ * @param {number} alpha
+ * @returns {number}
+ */
 function writeHiNode(id, idx, colorScale, sizeScale, alpha) {
   const p = nodeMap.get(id);
   const c = nodeColorMap.get(id) || fallbackColor;
@@ -478,6 +557,11 @@ function writeHiNode(id, idx, colorScale, sizeScale, alpha) {
   return idx + 1;
 }
 
+/**
+ * @param {Set<string>} activeSet
+ * @param {Set<string>} degree1
+ * @returns {number}
+ */
 function fillHighlightNodes(activeSet, degree1) {
   let hiIdx = 0;
 
@@ -501,11 +585,21 @@ function fillHighlightNodes(activeSet, degree1) {
   return hiIdx;
 }
 
+/**
+ * @param {string} sId
+ * @param {{target: string, weight: number}} l
+ * @param {Set<string>} activeSet
+ * @param {Set<string>} degree1
+ * @param {number} idx
+ * @returns {number}
+ */
 function writeHiEdge(sId, l, activeSet, degree1, idx) {
   const s = nodeMap.get(sId),
     t = nodeMap.get(l.target);
   if (!s || !t) return idx;
-  const c = deckColorCache.get(nodeDeckMap.get(sId)) || fallbackColor;
+  const c =
+    deckColorCache.get(/** @type {string} */ (nodeDeckMap.get(sId))) ||
+    fallbackColor;
   const isHigh = activeSet.has(l.target) || degree1.has(l.target);
   const o = idx * 6;
   hiEdgePos[o] = s.x;
@@ -541,6 +635,11 @@ function writeHiEdge(sId, l, activeSet, degree1, idx) {
   return idx + 1;
 }
 
+/**
+ * @param {Set<string>} activeSet
+ * @param {Set<string>} degree1
+ * @returns {number}
+ */
 function writeHighlightEdges(activeSet, degree1) {
   let hiEIdx = 0;
   for (const sId of activeSet) {
@@ -555,12 +654,12 @@ function writeHighlightEdges(activeSet, degree1) {
 }
 
 function updateTimeline() {
-  if (!historyData) return;
+  if (!historyData || !slider) return;
   const val = parseInt(slider.value);
 
   // Sync Magnetic Thumb Location
   const magThumb = document.getElementById("magnetic-thumb");
-  const percent = (val / slider.max) * 100;
+  const percent = (val / parseInt(slider.max)) * 100;
   if (magThumb) magThumb.style.left = `${percent}%`;
 
   const dateStr = historyData.dates[val];
@@ -568,22 +667,24 @@ function updateTimeline() {
 
   // FAST LOOKUP SETS
   // Bolt: Avoid mapping a new array to populate the set to prevent GC pressure in hot timeline path
+  /** @type {Set<string>} */
   const activeSet = new Set();
   for (let i = 0, len = rawActive.length; i < len; i++) {
     activeSet.add(String(rawActive[i]).trim());
   }
   const degree1 = computeDegree1(activeSet);
 
+  const sliderParent = /** @type {Node} */ (slider.parentNode);
   const dateTop =
     document.getElementById("date-top") ||
-    createLabel("date-top", slider.parentNode, slider);
+    createLabel("date-top", sliderParent, slider);
   const countBottom =
     document.getElementById("count-bottom") ||
-    createLabel("count-bottom", slider.parentNode, null);
+    createLabel("count-bottom", sliderParent, null);
 
   dateTop.textContent = dateStr;
-  countBottom.textContent = activeSet.size;
-  dateDisplay.style.display = "none"; // Hide original
+  countBottom.textContent = String(activeSet.size);
+  if (dateDisplay) dateDisplay.style.display = "none"; // Hide original
 
   // Update Highlight Nodes (Now O(1) Lookups)
   const hiIdx = fillHighlightNodes(activeSet, degree1);
@@ -601,8 +702,8 @@ function updateTimeline() {
   hiEdgeGeom.attributes.aAlpha.needsUpdate = true;
 }
 
-if (historyData) {
-  slider.max = historyData.dates.length - 1;
+if (historyData && slider) {
+  slider.max = String(historyData.dates.length - 1);
   slider.value = slider.max;
   slider.addEventListener("input", updateTimeline);
   updateTimeline(); // Initial sync happens while loading is still visible
@@ -621,6 +722,10 @@ for (let i = 0; i < nodeCount; i++) {
 camera.position.set(0, 0, maxD * 0.42);
 
 // --- LAYER 3: AMBIENT QUANTUM MIST ---
+/**
+ * @param {typeof import("three")} THREE
+ * @param {number} scale
+ */
 function createAmbientMist(THREE, scale) {
   const particleCount = 2000;
   const positions = new Float32Array(particleCount * 3);
@@ -678,7 +783,9 @@ function createAmbientMist(THREE, scale) {
 const ambientMist = createAmbientMist(THREE, maxD);
 scene.add(ambientMist);
 
-const timeline = document.getElementById("timeline");
+const timeline = /** @type {HTMLElement} */ (
+  document.getElementById("timeline")
+);
 
 // Final Reveal - delayed slightly to ensure first frame is painted
 setTimeout(() => {
@@ -697,6 +804,7 @@ setTimeout(() => {
   timeline.style.pointerEvents = "auto";
 }, 200);
 // --- INTERACTION & NAVIGATION ---
+/** @type {Record<string, boolean>} */
 const keyState = {};
 
 // Bolt: Hoist Vector3 allocations outside the requestAnimationFrame loop
@@ -706,12 +814,14 @@ const _right = new THREE.Vector3();
 
 window.addEventListener("keydown", (e) => {
   keyState[e.key] = true;
-  if (!historyData) return;
+  if (!historyData || !slider) return;
   if (e.key === "ArrowRight") {
-    slider.value = Math.min(parseInt(slider.value) + 1, slider.max);
+    slider.value = String(
+      Math.min(parseInt(slider.value) + 1, parseInt(slider.max)),
+    );
     updateTimeline();
   } else if (e.key === "ArrowLeft") {
-    slider.value = Math.max(parseInt(slider.value) - 1, 0);
+    slider.value = String(Math.max(parseInt(slider.value) - 1, 0));
     updateTimeline();
   }
 });

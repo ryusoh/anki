@@ -1,33 +1,135 @@
 import { TABLE_GLASS_EFFECT } from "#js/config.js";
 import { LiquidGlassRefraction } from "./liquidGlassRefraction.js";
 
+/**
+ * @typedef {Object} GlassParticle
+ * @property {number} progress Position along the border path (0 to 1).
+ * @property {number} speed Movement speed multiplier.
+ * @property {number} size Particle radius in px.
+ * @property {number} flickerOffset Phase offset for the flicker sine wave.
+ * @property {number} offset Perpendicular offset from the path in px.
+ * @property {number} [life] Optional lifetime for legacy particle kinds.
+ */
+
+/**
+ * @typedef {Object} TableGlassState
+ * @property {number} phase Wrap-around phase driving the reflection sweep.
+ * @property {number} continuousPhase Unbounded phase for electric streaks.
+ * @property {number} ambientPhase Wrap-around phase for the ambient pulse.
+ * @property {number} lastTime Timestamp of the previous animation frame.
+ * @property {GlassParticle[]} energyParticles Pre-allocated particle pool.
+ * @property {{x: number, y: number}} pointer Raw pointer position (-1 to 1).
+ * @property {{x: number, y: number}} pointerSmoothed Damped pointer position.
+ * @property {number} [hoveredRowIndex] Row index under the cursor, -1 if none.
+ */
+
+/**
+ * @typedef {Object} ElectricOptions
+ * @property {boolean} [enabled]
+ * @property {number} [arcCount]
+ * @property {{primary?: string, secondary?: string, tertiary?: string}} [colors]
+ * @property {number} [arcThickness]
+ * @property {number} [width]
+ * @property {number} [streakSpeedMultiplier]
+ * @property {boolean} [particlesEnabled]
+ */
+
+/**
+ * @typedef {Object} ReflectionOptions
+ * @property {boolean} [enabled]
+ * @property {number} [speed]
+ * @property {number} [intensity]
+ * @property {string} [color]
+ * @property {number} [width]
+ * @property {number} [fadeZone]
+ */
+
+/**
+ * @typedef {Object} AmbientGlowOptions
+ * @property {boolean} [pulse]
+ * @property {number} [innerOpacity]
+ * @property {string} [innerColor]
+ */
+
+/**
+ * @typedef {Object} ThreeDOptions
+ * @property {ReflectionOptions} [reflection]
+ * @property {ElectricOptions} [electric]
+ * @property {AmbientGlowOptions} [ambientGlow]
+ */
+
+/**
+ * @typedef {Object} RowHoverOptions
+ * @property {boolean} [enabled]
+ * @property {number} [spotlightRadius]
+ * @property {string} [color]
+ * @property {string} [borderColor]
+ */
+
+/**
+ * @typedef {import("./liquidGlassRefraction.js").LiquidGlassOptions &
+ *   {enabled?: boolean, target?: string}} RefractionOptions
+ */
+
+/**
+ * @typedef {Object} TableGlassOptions
+ * @property {boolean} [enabled]
+ * @property {boolean} [excludeHeader]
+ * @property {ThreeDOptions} [threeD]
+ * @property {RowHoverOptions} [rowHoverEffect]
+ * @property {RefractionOptions} [refraction]
+ */
+
+/**
+ * @typedef {Object} ResolvedTableGlassOptions
+ * @property {boolean} enabled
+ * @property {boolean} [excludeHeader]
+ * @property {ThreeDOptions} threeD
+ * @property {RowHoverOptions} [rowHoverEffect]
+ * @property {RefractionOptions} [refraction]
+ */
+
 export class TableGlassEffect {
+  /**
+   * @param {string} containerSelector
+   * @param {TableGlassOptions} [options]
+   */
   constructor(containerSelector, options = {}) {
-    this.container = document.querySelector(containerSelector);
+    this.container = /** @type {HTMLElement | null} */ (
+      document.querySelector(containerSelector)
+    );
     if (!this.container) {
       throw new Error(`Container not found: ${containerSelector}`);
     }
     // Expose instance for external control (e.g. zoom animations)
-    this.container.glassEffect = this;
+    /** @type {HTMLElement & {glassEffect?: TableGlassEffect}} */
+    (this.container).glassEffect = this;
 
     // Merge defaults with provided options
     // If options has threeD, it overrides TABLE_GLASS_EFFECT.threeD
-    this.options = {
+    /** @type {ResolvedTableGlassOptions} */
+    this.options = /** @type {ResolvedTableGlassOptions} */ ({
       ...TABLE_GLASS_EFFECT,
       ...options,
       threeD: {
         ...TABLE_GLASS_EFFECT.threeD,
         ...(options.threeD || {}),
       },
-    };
+    });
 
     if (this.options.enabled === false) {
       return;
     }
 
+    /** @type {HTMLCanvasElement} */
     this.canvas = document.createElement("canvas");
-    this.ctx = this.canvas.getContext("2d");
+    /** @type {CanvasRenderingContext2D} */
+    this.ctx = /** @type {CanvasRenderingContext2D} */ (
+      this.canvas.getContext("2d")
+    );
+    /** @type {number | null} */
     this.animationFrame = null;
+    /** @type {TableGlassState} */
     this.state = {
       phase: 0,
       continuousPhase: 0,
@@ -37,7 +139,23 @@ export class TableGlassEffect {
       pointer: { x: 0, y: 0 },
       pointerSmoothed: { x: 0, y: 0 },
     };
+    /** @type {boolean} */
     this.resizePaused = false;
+
+    // Lazily-populated caches (initialized so reads never see an
+    // unassigned property; the lazy sites below keep `||`/`!` guards).
+    /** @type {HTMLTableSectionElement | null} */
+    this._thead = null;
+    /** @type {HTMLTableSectionElement | null} */
+    this._tbody = null;
+    /** @type {NodeListOf<HTMLTableRowElement> | null} */
+    this._trs = null;
+    /** @type {HTMLTableElement | null} */
+    this.table = null;
+    /** @type {((string | undefined)[] | null)} */
+    this._cachedActivePalette = null;
+    /** @type {number} */
+    this._cachedActivePaletteLength = 0;
 
     this.init();
   }
@@ -59,16 +177,20 @@ export class TableGlassEffect {
     this.canvas.style.display = "block";
 
     // Handle header exclusion
+    /** @type {number} */
     this._headerHeight = 0;
     // Bolt: Call getComputedStyle once and cache the object to avoid
     // redundant synchronous style recalculations that block the main thread.
+    /** @type {CSSStyleDeclaration} */
     this._computedStyle = window.getComputedStyle(this.container);
     const computedStyle = this._computedStyle;
 
     const computedRadius = parseInt(computedStyle.borderRadius, 10) || 8;
+    /** @type {number} */
     this._borderRadius = computedRadius;
     if (this.options.excludeHeader) {
       // Bolt: Cache DOM queries lazily to avoid O(N) lookup overhead in high-frequency methods.
+      /** @type {HTMLTableSectionElement | null} */
       this._thead = this._thead || this.container.querySelector("thead");
       const thead = this._thead;
       this._headerHeight = thead ? thead.offsetHeight : 0;
@@ -88,6 +210,7 @@ export class TableGlassEffect {
     // so the canvas stays pinned during scroll with zero lag.
     // Just checking overflow CSS is not enough — containers like .chart-card
     // have overflow:auto but content never exceeds the viewport.
+    /** @type {boolean} */
     this._scrollable =
       /auto|scroll/.test(computedStyle.overflow + computedStyle.overflowY) &&
       this.container.scrollHeight > this.container.clientHeight + 1;
@@ -102,21 +225,27 @@ export class TableGlassEffect {
 
     // Find the table element to observe its full width
     // Bolt: Cache DOM queries lazily to avoid O(N) lookup overhead in high-frequency methods.
+    /** @type {HTMLTableElement | null} */
     this.table = this.table || this.container.querySelector("table");
     const target = this.table || this.container;
 
     // Observe size changes on the table (content) instead of just the container
 
+    /** @type {ResizeObserver} */
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(target);
 
     // Physically-based backdrop refraction (Liquid Glass lens, Chromium only).
+    /** @type {LiquidGlassRefraction | null} */
+    this.refractionLayer = null;
     if (this.options.refraction && this.options.refraction.enabled !== false) {
       try {
-        const refractionTarget = this.options.refraction.target
-          ? this.container.closest(this.options.refraction.target) ||
-            this.container
-          : this.container;
+        const refractionTarget = /** @type {HTMLElement} */ (
+          this.options.refraction.target
+            ? this.container.closest(this.options.refraction.target) ||
+              this.container
+            : this.container
+        );
         this.refractionLayer = new LiquidGlassRefraction(
           refractionTarget,
           this.options.refraction,
@@ -133,6 +262,7 @@ export class TableGlassEffect {
     // Mouse movement for parallax/interaction
     this.container.addEventListener("mouseenter", () => {
       const r = this.container.getBoundingClientRect();
+      /** @type {{left: number, top: number, width: number, height: number} | null} */
       this.containerRect = {
         left: r.left + window.scrollX,
         top: r.top + window.scrollY,
@@ -141,23 +271,29 @@ export class TableGlassEffect {
       };
     });
     // Bolt: Throttle high-frequency mousemove events using requestAnimationFrame and a ticking lock
+    /** @type {boolean} */
     this._ticking = false;
-    this.container.addEventListener("mousemove", (e) => {
-      if (!this._ticking) {
-        window.requestAnimationFrame(() => {
-          this.handleMouseMove(e);
-          this._ticking = false;
-        });
-        this._ticking = true;
-      }
-    });
+    this.container.addEventListener(
+      "mousemove",
+      /** @param {MouseEvent} e */ (e) => {
+        if (!this._ticking) {
+          window.requestAnimationFrame(() => {
+            this.handleMouseMove(e);
+            this._ticking = false;
+          });
+          this._ticking = true;
+        }
+      },
+    );
     this.container.addEventListener("mouseleave", () =>
       this.handleMouseLeave(),
     );
   }
 
   initParticles() {
-    const electric = this.options.threeD?.electric || {};
+    const electric = /** @type {ElectricOptions} */ (
+      this.options.threeD?.electric || {}
+    );
     const count = Math.max(12, (electric.arcCount || 3) * 8);
     // Bolt: Use pre-allocated native array and native for loop instead of Array.from
     // to bypass dummy object creation and callback allocations inside hot paths.
@@ -181,6 +317,7 @@ export class TableGlassEffect {
     // Re-check header height on resize if needed
     let headerHeight = 0;
     if (this.options.excludeHeader) {
+      /** @type {HTMLTableSectionElement | null} */
       this._thead = this._thead || this.container.querySelector("thead");
       const thead = this._thead;
       headerHeight = thead ? thead.offsetHeight : 0;
@@ -217,6 +354,7 @@ export class TableGlassEffect {
       ? this.table.scrollWidth
       : this.container.scrollWidth;
     // Add a small buffer to prevent pixel-perfect clipping at the very edge
+    /** @type {number} */
     this.width = Math.max(this.container.clientWidth, contentWidth + 2);
 
     // Explicitly set style width to match the full content width
@@ -225,6 +363,7 @@ export class TableGlassEffect {
     // Keep canvas at visible viewport size (avoids exceeding browser canvas limits)
     // Sticky positioning keeps it pinned during scroll with zero lag
     const visibleHeight = this.container.clientHeight - headerHeight;
+    /** @type {number} */
     this.height = Math.max(1, visibleHeight);
     this.canvas.style.height = `${this.height}px`;
     // For sticky canvas, negative margin pulls content up so the canvas doesn't consume layout space
@@ -239,21 +378,29 @@ export class TableGlassEffect {
     this.ctx.scale(dpr, dpr);
 
     // Bolt: Invalidate cached ambient glow gradient since canvas dimensions have changed
+    /** @type {CanvasGradient | null} */
     this._ambientGradientCache = null;
+    /** @type {CanvasGradient | null} */
     this._reflectionGradientCache = null;
+    /** @type {CanvasGradient | null} */
     this._hoverSpotlightGradientCache = null;
+    /** @type {CanvasGradient | null} */
     this._hoverBorderGradientCache = null;
 
     this.containerRect = null; // Invalidate cached layout
 
     // Track rows for hover effect
+    /** @type {{top: number, height: number, element: Element}[]} */
     this.rows = [];
+    /** @type {WeakMap<Element, number>} */
     this.rowMap = new WeakMap();
     if (this.options.rowHoverEffect?.enabled) {
       // Bolt: Cache DOM queries lazily to avoid O(N) lookup overhead in high-frequency methods.
+      /** @type {HTMLTableSectionElement | null} */
       this._tbody = this._tbody || this.container.querySelector("tbody");
       const tbody = this._tbody;
       if (tbody) {
+        /** @type {NodeListOf<HTMLTableRowElement> | null} */
         this._trs = this._trs || tbody.querySelectorAll("tr");
         const rows = this._trs;
 
@@ -282,6 +429,9 @@ export class TableGlassEffect {
       }
     }
   }
+  /**
+   * @param {MouseEvent} e
+   */
   handleMouseMove(e) {
     if (!this.containerRect) {
       const r = this.container.getBoundingClientRect();
@@ -302,7 +452,7 @@ export class TableGlassEffect {
     if (this.options.rowHoverEffect?.enabled) {
       // Bolt: Use e.target directly instead of the costly document.elementFromPoint
       // which causes layout thrashing and main thread blocking.
-      const elementUnderMouse = e.target;
+      const elementUnderMouse = /** @type {Element | null} */ (e.target);
       if (elementUnderMouse) {
         // Find the closest table row
         const rowElement = elementUnderMouse.closest("tr");
@@ -330,6 +480,7 @@ export class TableGlassEffect {
   }
 
   startLoop() {
+    /** @param {number} time */
     const loop = (time) => {
       this.update(time);
       this.draw();
@@ -338,6 +489,9 @@ export class TableGlassEffect {
     this.animationFrame = requestAnimationFrame(loop);
   }
 
+  /**
+   * @param {number} time
+   */
   update(time) {
     if (!this.state.lastTime) {
       this.state.lastTime = time;
@@ -395,7 +549,7 @@ export class TableGlassEffect {
       return;
     }
 
-    const row = this.rows[this.state.hoveredRowIndex];
+    const row = this.rows[/** @type {number} */ (this.state.hoveredRowIndex)];
     if (!row) {
       return;
     }
@@ -407,7 +561,9 @@ export class TableGlassEffect {
     const rowTopRelativeToCanvas = row.top;
     const actualHeight = row.height;
 
-    const settings = this.options.rowHoverEffect;
+    const settings = /** @type {RowHoverOptions} */ (
+      this.options.rowHoverEffect
+    );
 
     this.ctx.save();
     // 'source-over' ensures the effect is drawn on top of the canvas content
@@ -459,7 +615,9 @@ export class TableGlassEffect {
     this.ctx.fillRect(-mouseX, -actualHeight / 2, this.width, actualHeight);
 
     // 2. Border Reveal
-    this.ctx.strokeStyle = this._hoverBorderGradientCache;
+    this.ctx.strokeStyle = /** @type {CanvasGradient} */ (
+      this._hoverBorderGradientCache
+    );
     this.ctx.lineWidth = 1;
 
     this.ctx.beginPath();
@@ -474,6 +632,11 @@ export class TableGlassEffect {
 
   // Helper to get point along rounded rectangle path
   // Helper to get point along rounded rectangle path
+  /**
+   * @param {number} progress
+   * @param {{x: number, y: number}} [out]
+   * @returns {{x: number, y: number}}
+   */
   getPointAtProgressZeroRadius(progress, out = { x: 0, y: 0 }) {
     const w = this.width;
     const h = this.height;
@@ -499,6 +662,12 @@ export class TableGlassEffect {
     return out;
   }
 
+  /**
+   * @param {number} progress
+   * @param {number} radius
+   * @param {{x: number, y: number}} [out]
+   * @returns {{x: number, y: number}}
+   */
   getPointAtProgress(progress, radius, out = { x: 0, y: 0 }) {
     // Bolt: Replace slow modulo with subtraction in hot loop for better performance
     if (progress >= 1) progress -= Math.floor(progress);
@@ -578,6 +747,10 @@ export class TableGlassEffect {
   }
 
   // Better path follower that respects corners
+  /**
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} radius
+   */
   drawPath(ctx, radius) {
     ctx.beginPath();
     ctx.moveTo(radius, 0);
@@ -597,8 +770,13 @@ export class TableGlassEffect {
     ctx.closePath();
   }
 
+  /**
+   * @param {number} radius
+   */
   drawAmbientGlow(radius) {
-    const glow = this.options.threeD?.ambientGlow || {};
+    const glow = /** @type {AmbientGlowOptions} */ (
+      this.options.threeD?.ambientGlow || {}
+    );
     const pulse =
       glow.pulse === false
         ? 0.5
@@ -629,16 +807,27 @@ export class TableGlassEffect {
     this.ctx.restore();
   }
 
+  /**
+   * @param {number} radius
+   */
   drawElectricTrails(radius) {
-    const electric = this.options.threeD?.electric || {};
+    const electric = /** @type {ElectricOptions} */ (
+      this.options.threeD?.electric || {}
+    );
     if (electric.enabled === false) {
       return;
     }
 
     // Bolt: Cache out objects to avoid creating object allocations in high
     // frequency animation loops, which puts heavy pressure on GC.
-    this._p1 = this._p1 || { x: 0, y: 0 };
-    this._p2 = this._p2 || { x: 0, y: 0 };
+    this._p1 = /** @type {{x: number, y: number}} */ (this._p1) || {
+      x: 0,
+      y: 0,
+    };
+    this._p2 = /** @type {{x: number, y: number}} */ (this._p2) || {
+      x: 0,
+      y: 0,
+    };
 
     if (!this._cachedActivePalette) {
       const colors = electric.colors || {};
@@ -719,8 +908,13 @@ export class TableGlassEffect {
     this.ctx.restore();
   }
 
+  /**
+   * @param {number} radius
+   */
   drawParticles(radius) {
-    const electric = this.options.threeD?.electric || {};
+    const electric = /** @type {ElectricOptions} */ (
+      this.options.threeD?.electric || {}
+    );
     if (electric.particlesEnabled === false) {
       return;
     }
@@ -728,7 +922,12 @@ export class TableGlassEffect {
     this.ctx.save();
     this.ctx.globalCompositeOperation = "screen";
 
-    this._pParticle = this._pParticle || { x: 0, y: 0 };
+    this._pParticle = /** @type {{x: number, y: number}} */ (
+      this._pParticle
+    ) || {
+      x: 0,
+      y: 0,
+    };
     const particles = this.state.energyParticles;
 
     // Bolt: Hoist static canvas state assignments out of the inner render loop
@@ -758,8 +957,13 @@ export class TableGlassEffect {
     this.ctx.restore();
   }
 
+  /**
+   * @param {number} radius
+   */
   drawReflection(radius) {
-    const reflection = this.options.threeD?.reflection || {};
+    const reflection = /** @type {ReflectionOptions} */ (
+      this.options.threeD?.reflection || {}
+    );
     if (reflection.enabled === false) {
       return;
     }

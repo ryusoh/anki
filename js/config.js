@@ -107,6 +107,11 @@ export const TABLE_GLASS_EFFECT = {
 
 export const TERMINAL_GLASS_MAGNIFICATION = 0.05;
 
+/**
+ * Background image for the graph page. `path: null` keeps the stylesheet
+ * default in `js/graph/graph.js`.
+ */
 export const GRAPH_BACKGROUND_IMAGE = {
   enabled: true,
+  path: null,
 };

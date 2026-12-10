@@ -8,7 +8,14 @@ interface SketchContext extends CanvasRenderingContext2D {
   fillStyle: string;
   fillRect(x: number, y: number, w: number, h: number): void;
   beginPath(): void;
-  arc(x: number, y: number, radius: number, startAngle: number, endAngle: number, counterclockwise?: boolean): void;
+  arc(
+    x: number,
+    y: number,
+    radius: number,
+    startAngle: number,
+    endAngle: number,
+    counterclockwise?: boolean,
+  ): void;
   fill(): void;
 }
 
@@ -24,7 +31,7 @@ interface SketchInstance {
 
 interface Window {
   Sketch?: {
-    create(options: any): SketchInstance;
+    create(options?: Record<string, unknown>): SketchInstance;
   };
   AMBIENT_CONFIG?: any;
 }

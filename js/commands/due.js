@@ -14,6 +14,27 @@ import {
 
 const Chart = window.Chart;
 
+/**
+ * Chart.js instance surface used by this module (mirrors the typedef in
+ * legendToggle.js).
+ * @typedef {import("#js/commands/legendToggle.js").ChartInstance} ChartInstance
+ */
+
+/**
+ * @typedef {Object} FutureDueEntry
+ * @property {number} day - day offset from today
+ * @property {number} [mature] - mature cards due that day
+ * @property {number} [young] - young cards due that day
+ */
+
+/**
+ * Shape of `window.customStatsData` this module consumes.
+ * @typedef {Object} CustomStatsPayload
+ * @property {FutureDueEntry[]} [futureDue]
+ * @property {Object<string, FutureDueEntry[]>} [futureDueByDeck]
+ */
+
+/** @type {ChartInstance | null} */
 let futureChart = null;
 
 export function destroyChart() {
@@ -24,9 +45,17 @@ export function destroyChart() {
   }
 }
 
+/**
+ * @param {string} [rangeKey]
+ * @param {boolean} [byDeck]
+ * @returns {FutureDueEntry[] | Object<string, FutureDueEntry[]>}
+ */
 export function getFutureDueData(rangeKey = DEFAULT_RANGE, byDeck = false) {
-  /* c8 ignore next */
-  const payload = window.customStatsData || {};
+  /* c8 ignore next 3 */
+  const payload = /** @type {CustomStatsPayload} */ (
+    window.customStatsData || {}
+  );
+  /** @type {FutureDueEntry[] | Object<string, FutureDueEntry[]>} */
   let allData;
 
   if (byDeck) {
@@ -45,25 +74,32 @@ export function getFutureDueData(rangeKey = DEFAULT_RANGE, byDeck = false) {
     const offsets = calendarRangeToDayOffsets(spec);
     // Whole window already in the past -> nothing is due there.
     if (!offsets) return byDeck ? {} : [];
-    const inWindow = (e) => e.day >= offsets.start && e.day <= offsets.end;
+    const inWindow = (/** @type {FutureDueEntry} */ e) =>
+      e.day >= offsets.start && e.day <= offsets.end;
 
     if (byDeck) {
+      /** @type {Object<string, FutureDueEntry[]>} */
       const limitedData = {};
-      for (const [deckName, entries] of Object.entries(allData)) {
+      for (const [deckName, entries] of Object.entries(
+        /** @type {Object<string, FutureDueEntry[]>} */ (allData),
+      )) {
         if (Array.isArray(entries)) {
           limitedData[deckName] = entries.filter(inWindow);
         }
       }
       return limitedData;
     }
-    return allData.filter(inWindow);
+    return /** @type {FutureDueEntry[]} */ (allData).filter(inWindow);
   }
 
   const days = spec.days;
 
   if (byDeck) {
+    /** @type {Object<string, FutureDueEntry[]>} */
     const limitedData = {};
-    for (const [deckName, entries] of Object.entries(allData)) {
+    for (const [deckName, entries] of Object.entries(
+      /** @type {Object<string, FutureDueEntry[]>} */ (allData),
+    )) {
       if (Array.isArray(entries)) {
         // Bolt: Optimize sorted array filtering with early exit to avoid O(N) traversal.
         // Since entries are sorted by day in the Python export, we can stop at `day >= days`
@@ -77,19 +113,27 @@ export function getFutureDueData(rangeKey = DEFAULT_RANGE, byDeck = false) {
       }
     }
     return limitedData;
-  } else {
-    // Array of global due counts
-    return allData.slice(0, days);
   }
+  // Array of global due counts
+  return /** @type {FutureDueEntry[]} */ (allData).slice(0, days);
 }
 
+/**
+ * @param {FutureDueEntry[] | Object<string, FutureDueEntry[]>} data
+ * @param {boolean} [byDeck]
+ * @param {number | null} [rangeDays]
+ * @param {import("#js/utils/timeRange.js").RangeSpec | null} [rangeSpec]
+ * @returns {{success: boolean, error?: string}}
+ */
 export function renderFutureDueChart(
   data,
   byDeck = false,
   rangeDays = null,
   rangeSpec = null,
 ) {
-  const canvas = document.getElementById("runningAmountCanvas");
+  const canvas = /** @type {HTMLCanvasElement | null} */ (
+    document.getElementById("runningAmountCanvas")
+  );
   const section = document.getElementById("runningAmountSection");
   const legend = document.getElementById("chartLegend");
 
@@ -108,11 +152,14 @@ export function renderFutureDueChart(
   }
 
   let hasData = false;
-  /* c8 ignore next 10 */
+  /* c8 ignore next 13 */
   if (byDeck) {
-    hasData = Object.values(data).some(
+    hasData = Object.values(
+      /** @type {Object<string, FutureDueEntry[]>} */ (data),
+    ).some(
       (entries) =>
-        entries.length > 0 && entries.some((e) => e.mature > 0 || e.young > 0),
+        entries.length > 0 &&
+        entries.some((e) => (e.mature || 0) > 0 || (e.young || 0) > 0),
     );
   } else {
     hasData =
@@ -144,14 +191,14 @@ export function renderFutureDueChart(
   }
 
   const numDays = spanMaxDay - minDay + 1;
-  const isCalendar = rangeSpec && rangeSpec.kind === "calendar";
+  const isCalendar = rangeSpec?.kind === "calendar";
   const { labels, tooltipTitles } = buildDueLabels(minDay, numDays, isCalendar);
 
   if (byDeck) {
     return renderDueByDeck(
       canvas,
       labels,
-      data,
+      /** @type {Object<string, FutureDueEntry[]>} */ (data),
       numDays,
       minDay,
       legend,
@@ -162,7 +209,7 @@ export function renderFutureDueChart(
   return renderGlobalDue(
     canvas,
     labels,
-    data,
+    /** @type {FutureDueEntry[]} */ (data),
     numDays,
     minDay,
     legend,
@@ -176,14 +223,20 @@ export function renderFutureDueChart(
  * starts at day 0, so minDay is always 0 there (backward-compat guarantee);
  * a calendar window starting in the future is the only case minDay > 0.
  */
+/**
+ * @param {FutureDueEntry[] | Object<string, FutureDueEntry[]>} data
+ * @param {boolean} byDeck
+ */
 function computeDueDaySpan(data, byDeck) {
   let maxDay = 0;
   let minDay = Infinity;
-  /* c8 ignore next 14 */
+  /* c8 ignore next 16 */
   if (byDeck) {
     // Bolt: Use native for loops to find the max day instead of .flatMap().map()
     // This avoids large intermediate array allocations and prevents Math.max stack overflow on large datasets.
-    for (const entries of Object.values(data)) {
+    for (const entries of Object.values(
+      /** @type {Object<string, FutureDueEntry[]>} */ (data),
+    )) {
       for (let i = 0, len = entries.length; i < len; i++) {
         if (entries[i].day > maxDay) {
           maxDay = entries[i].day;
@@ -194,8 +247,9 @@ function computeDueDaySpan(data, byDeck) {
       }
     }
   } else {
-    maxDay = data.length > 0 ? data[data.length - 1].day : 0;
-    minDay = data.length > 0 ? data[0].day : 0;
+    const globalData = /** @type {FutureDueEntry[]} */ (data);
+    maxDay = globalData.length > 0 ? globalData[globalData.length - 1].day : 0;
+    minDay = globalData.length > 0 ? globalData[0].day : 0;
   }
   if (minDay === Infinity) minDay = 0;
   return { minDay, maxDay };
@@ -205,8 +259,16 @@ function computeDueDaySpan(data, byDeck) {
  * Calendar mode labels the axis with real dates, but the hover tooltip
  * keeps the relative-offset form (Today/Tomorrow/+Nd) duration mode uses.
  */
+/**
+ * @param {number} minDay
+ * @param {number} numDays
+ * @param {boolean} isCalendar
+ * @returns {{labels: string[], tooltipTitles: string[] | null}}
+ */
 function buildDueLabels(minDay, numDays, isCalendar) {
+  /** @type {string[]} */
   const labels = new Array(numDays);
+  /** @type {string[] | null} */
   const tooltipTitles = isCalendar ? new Array(numDays) : null;
   const base = new Date();
   const todayLocal = new Date(
@@ -217,6 +279,7 @@ function buildDueLabels(minDay, numDays, isCalendar) {
 
   // Bolt: Hoist Date instantiation out of the loop and mutate it
   // to avoid O(N) object allocations and Garbage Collection pressure.
+  /** @type {Date | null} */
   let iterDate = null;
   if (isCalendar) {
     iterDate = new Date(todayLocal.getTime());
@@ -228,13 +291,14 @@ function buildDueLabels(minDay, numDays, isCalendar) {
     const offsetLabel =
       day === 0 ? "Today" : day === 1 ? "Tomorrow" : `+${day}d`;
     if (isCalendar) {
-      const m = iterDate.getMonth() + 1;
-      const d = iterDate.getDate();
+      const date = /** @type {Date} */ (iterDate);
+      const m = date.getMonth() + 1;
+      const d = date.getDate();
       const mm = m < 10 ? "0" + m : "" + m;
       const dd = d < 10 ? "0" + d : "" + d;
-      labels[i] = `${iterDate.getFullYear()}-${mm}-${dd}`;
-      tooltipTitles[i] = offsetLabel;
-      iterDate.setDate(iterDate.getDate() + 1);
+      labels[i] = `${date.getFullYear()}-${mm}-${dd}`;
+      if (tooltipTitles) tooltipTitles[i] = offsetLabel;
+      date.setDate(date.getDate() + 1);
     } else {
       labels[i] = offsetLabel;
     }
@@ -243,6 +307,16 @@ function buildDueLabels(minDay, numDays, isCalendar) {
   return { labels, tooltipTitles };
 }
 
+/**
+ * @param {HTMLCanvasElement} canvas
+ * @param {string[]} labels
+ * @param {Object<string, FutureDueEntry[]>} data
+ * @param {number} numDays
+ * @param {number} minDay
+ * @param {HTMLElement | null} legend
+ * @param {HTMLElement} section
+ * @param {string[] | null} tooltipTitles
+ */
 function renderDueByDeck(
   canvas,
   labels,
@@ -253,6 +327,7 @@ function renderDueByDeck(
   section,
   tooltipTitles,
 ) {
+  /** @type {Object<string, unknown>[]} */
   const datasets = [];
 
   // Dynamically import helpers so we don't duplicate logic
@@ -260,7 +335,7 @@ function renderDueByDeck(
     const { groupAndSortDecks, getGroupedDeckColor } = reviewsModule;
 
     const layout = groupAndSortDecks(
-      window.customStatsData.futureDueByDeck,
+      (window.customStatsData && window.customStatsData.futureDueByDeck) || {},
       false,
     );
 
@@ -271,6 +346,7 @@ function renderDueByDeck(
       const deckName = deckInfo.deckName;
       const entries = data[deckName] || [];
 
+      /** @type {Object<number, number>} */
       const daySparseMap = {};
       /* c8 ignore next 7 */
       for (const e of entries) {
@@ -337,6 +413,16 @@ function renderDueByDeck(
   return { success: true }; // async render
 }
 
+/**
+ * @param {HTMLCanvasElement} canvas
+ * @param {string[]} labels
+ * @param {FutureDueEntry[]} data
+ * @param {number} numDays
+ * @param {number} minDay
+ * @param {HTMLElement | null} legend
+ * @param {HTMLElement} section
+ * @param {string[] | null} tooltipTitles
+ */
 function renderGlobalDue(
   canvas,
   labels,
@@ -349,7 +435,9 @@ function renderGlobalDue(
 ) {
   // Global render (original logic)
   // Extract padded arrays up to maxDay
+  /** @type {Object<number, number>} */
   const dayMapMature = {};
+  /** @type {Object<number, number>} */
   const dayMapYoung = {};
   /* c8 ignore next 12 */
   for (const e of data) {
@@ -426,6 +514,16 @@ function renderGlobalDue(
   );
 }
 
+/**
+ * @param {HTMLCanvasElement} canvas
+ * @param {string[]} labels
+ * @param {Object<string, unknown>[]} datasets
+ * @param {HTMLElement | null} legend
+ * @param {HTMLElement} section
+ * @param {boolean} byDeck
+ * @param {string[] | null} [tooltipTitles]
+ * @returns {{success: boolean, error?: string}}
+ */
 function finishRenderDue(
   canvas,
   labels,
@@ -473,7 +571,9 @@ function finishRenderDue(
             titleFont: { family: "JetBrains Mono, monospace", size: 12 },
             bodyFont: { family: "JetBrains Mono, monospace", size: 12 },
             callbacks: {
-              title: (items) => {
+              title: (
+                /** @type {{dataIndex: number, label: string}[]} */ items,
+              ) => {
                 let title = "";
                 for (let i = 0; i < items.length; i++) {
                   const text = tooltipTitles
@@ -483,7 +583,9 @@ function finishRenderDue(
                 }
                 return title;
               },
-              label: (context) => {
+              label: (
+                /** @type {{raw: string | number, dataset: {label: string}}} */ context,
+              ) => {
                 /* c8 ignore next */
                 if (context.raw === 0) return null;
                 /* c8 ignore next */
@@ -497,13 +599,14 @@ function finishRenderDue(
     });
   } catch (error) {
     console.error("Failed to render due chart:", error);
+    const message = /** @type {Error} */ (error).message;
     const empty = document.getElementById("runningAmountEmpty");
     if (empty) {
       empty.style.display = "block";
-      empty.textContent = "Chart rendering failed: " + error.message;
+      empty.textContent = "Chart rendering failed: " + message;
     }
     section.classList.remove("is-hidden");
-    return { success: false, error: error.message };
+    return { success: false, error: message };
   }
 
   section.classList.remove("is-hidden");
@@ -536,7 +639,7 @@ export function showDue(rangeKey = DEFAULT_RANGE, byDeck = false) {
   if (result.success) {
     return `Rendered upcoming reviews chart (${rangeText}).`;
   }
-  return result.error;
+  return /** @type {string} */ (result.error);
 }
 
 export function getDueHelp() {

@@ -20,7 +20,62 @@
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+/**
+ * User-facing options for LiquidGlassRefraction (all optional — every
+ * field has a default).
+ * @typedef {Object} LiquidGlassOptions
+ * @property {boolean} [enabled]
+ * @property {boolean} [force] - apply even without Chromium SVG backdrop support
+ * @property {number} [bezelWidth]
+ * @property {number} [thickness]
+ * @property {number} [ior]
+ * @property {number} [abbeNumber]
+ * @property {number} [dispersionGain]
+ * @property {number} [displacementGain]
+ * @property {number} [causticGain]
+ * @property {boolean} [spectralCaustic]
+ * @property {number} [spectralSpread]
+ * @property {number | null} [radius]
+ * @property {"roundedRect" | "annulus"} [shape]
+ * @property {number} [innerRadiusRatio]
+ * @property {string | null} [frost]
+ * @property {number} [magnification]
+ * @property {number} [magnificationPower]
+ * @property {number} [mapScale]
+ * @property {number} [rampMs]
+ * @property {string} [causticProfile]
+ * @property {number} [causticAmbient]
+ */
+
+/**
+ * Options after the defaults are merged in: every field is present.
+ * @typedef {Object} ResolvedLiquidGlassOptions
+ * @property {boolean} enabled
+ * @property {boolean} force
+ * @property {number} bezelWidth
+ * @property {number} thickness
+ * @property {number} ior
+ * @property {number} abbeNumber
+ * @property {number} dispersionGain
+ * @property {number} displacementGain
+ * @property {number} causticGain
+ * @property {boolean} spectralCaustic
+ * @property {number} spectralSpread
+ * @property {number | null} radius
+ * @property {"roundedRect" | "annulus"} shape
+ * @property {number} innerRadiusRatio
+ * @property {string | null} frost
+ * @property {number} magnification
+ * @property {number} magnificationPower
+ * @property {number} mapScale
+ * @property {number} rampMs
+ * @property {string} causticProfile
+ * @property {number} causticAmbient
+ */
+
+/** @type {SVGSVGElement | null} */
 let sharedSvg = null;
+/** @type {SVGDefsElement | null} */
 let sharedDefs = null;
 let instanceCount = 0;
 let nextFilterId = 0;
@@ -49,6 +104,13 @@ export function supportsSvgBackdropFilter() {
  * Signed distance to a rounded rectangle centred at the origin.
  * Negative inside, positive outside.
  */
+/**
+ * @param {number} x
+ * @param {number} y
+ * @param {number} halfWidth
+ * @param {number} halfHeight
+ * @param {number} radius
+ */
 export function roundedRectSDF(x, y, halfWidth, halfHeight, radius) {
   const qx = Math.abs(x) - (halfWidth - radius);
   const qy = Math.abs(y) - (halfHeight - radius);
@@ -60,6 +122,10 @@ export function roundedRectSDF(x, y, halfWidth, halfHeight, radius) {
 /**
  * Largest lateral displacement the slab can produce: grazing incidence,
  * where the ray inside the glass travels at the critical angle.
+ */
+/**
+ * @param {number} ior
+ * @param {number} thickness
  */
 export function maxRefractionShift(ior, thickness) {
   return thickness * Math.tan(Math.PI / 2 - Math.asin(1 / ior));
@@ -73,6 +139,12 @@ export function maxRefractionShift(ior, thickness) {
  * rim and flattens toward the interior. A vertical viewing ray hits the
  * tilted surface at θi, refracts to θt per Snell, and exits laterally
  * shifted by thickness · tan(θi − θt) toward the pane centre.
+ */
+/**
+ * @param {number} distFromEdge
+ * @param {number} bezelWidth
+ * @param {number} ior
+ * @param {number} thickness
  */
 export function refractionShift(distFromEdge, bezelWidth, ior, thickness) {
   if (distFromEdge >= bezelWidth) {
@@ -93,6 +165,12 @@ export function refractionShift(distFromEdge, bezelWidth, ior, thickness) {
  * stronger dispersion (flint-like glass). Ratios are paraxial lens-power
  * ratios (n_c − 1)/(n_d − 1) relative to the design wavelength.
  */
+/**
+ * @param {number} ior
+ * @param {number} abbeNumber
+ * @param {number} [gain]
+ * @returns {{r: number, g: number, b: number}}
+ */
 export function dispersionRatios(ior, abbeNumber, gain = 1) {
   const spread = ((ior - 1) / Math.max(abbeNumber, 1)) * gain;
   const nRed = ior - spread / 2;
@@ -109,6 +187,12 @@ export function dispersionRatios(ior, abbeNumber, gain = 1) {
  * the edge. The lens maps a backdrop span onto a screen span; by energy
  * conservation the brightness multiplier is |d(sample)/d(screen)| =
  * |1 + shift'(d)|. Values above 1 are caustic concentration.
+ */
+/**
+ * @param {number} distFromEdge
+ * @param {number} bezelWidth
+ * @param {number} ior
+ * @param {number} thickness
  */
 export function causticConcentration(distFromEdge, bezelWidth, ior, thickness) {
   const eps = 0.25;
@@ -136,6 +220,22 @@ const CAUSTIC_NORM = 4;
  * `shape` is 'roundedRect' (default) or 'annulus' — a glass ring whose
  * inner radius is `innerRadiusRatio` of the outer radius, with the bezel
  * (and its caustics) on both rims.
+ */
+/**
+ * @param {Object} args
+ * @param {number} args.width
+ * @param {number} args.height
+ * @param {number} args.radius
+ * @param {number} args.bezelWidth
+ * @param {number} args.ior
+ * @param {number} args.thickness
+ * @param {number} [args.scale]
+ * @param {"roundedRect" | "annulus"} [args.shape]
+ * @param {number} [args.innerRadiusRatio]
+ * @param {number} [args.magnification]
+ * @param {number} [args.magnificationPower]
+ * @param {string} [args.causticProfile]
+ * @returns {{width: number, height: number, data: Uint8ClampedArray, maxShift: number}}
  */
 export function buildDisplacementMap({
   width,
@@ -173,11 +273,12 @@ export function buildDisplacementMap({
   const innerR = outerR * Math.min(0.95, Math.max(0, innerRadiusRatio));
   const sdfAt =
     shape === "annulus"
-      ? (px, py) => {
+      ? (/** @type {number} */ px, /** @type {number} */ py) => {
           const d = Math.sqrt(px * px + py * py);
           return Math.max(d - outerR, innerR - d);
         }
-      : (px, py) => roundedRectSDF(px, py, halfW, halfH, r);
+      : (/** @type {number} */ px, /** @type {number} */ py) =>
+          roundedRectSDF(px, py, halfW, halfH, r);
 
   const data = new Uint8ClampedArray(mapW * mapH * 4);
   let i = 0;
@@ -246,9 +347,12 @@ export function buildDisplacementMap({
   return { width: mapW, height: mapH, data, maxShift };
 }
 
+/**
+ * @returns {SVGDefsElement}
+ */
 function ensureSharedSvg() {
   if (sharedSvg && sharedSvg.isConnected) {
-    return sharedDefs;
+    return /** @type {SVGDefsElement} */ (sharedDefs);
   }
   sharedSvg = document.createElementNS(SVG_NS, "svg");
   sharedSvg.setAttribute("width", "0");
@@ -262,7 +366,7 @@ function ensureSharedSvg() {
   sharedDefs = document.createElementNS(SVG_NS, "defs");
   sharedSvg.appendChild(sharedDefs);
   document.body.appendChild(sharedSvg);
-  return sharedDefs;
+  return /** @type {SVGDefsElement} */ (sharedDefs);
 }
 
 function releaseSharedSvg() {
@@ -281,12 +385,16 @@ function nowMs() {
     : Date.now();
 }
 
+/**
+ * @param {unknown} error
+ */
 function warnStyleParsingFailure(error) {
   if (typeof window !== "undefined" && window.console && window.console.warn) {
     window.console.warn("LiquidGlassRefraction style parsing failed:", error);
   }
 }
 
+/** @type {Object<string, string>} */
 const CHANNEL_MATRICES = {
   r: "1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0",
   g: "0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0",
@@ -294,9 +402,14 @@ const CHANNEL_MATRICES = {
 };
 
 export class LiquidGlassRefraction {
+  /**
+   * @param {HTMLElement} element
+   * @param {LiquidGlassOptions} [options]
+   */
   constructor(element, options = {}) {
     this.element = element;
-    this.options = {
+    /** @type {ResolvedLiquidGlassOptions} */
+    this.options = /** @type {ResolvedLiquidGlassOptions} */ ({
       bezelWidth: 14,
       thickness: 28,
       ior: 1.52,
@@ -338,7 +451,7 @@ export class LiquidGlassRefraction {
       // the backdrop snapping into its refracted position. 0 = instant.
       rampMs: 0,
       ...options,
-    };
+    });
 
     this.enabled =
       options.enabled !== false &&
@@ -349,13 +462,20 @@ export class LiquidGlassRefraction {
 
     // Lens strength multiplier (0..1) applied to displacement scales and
     // caustic gain; driven from 0 → 1 by the ramp when rampMs > 0.
+    /** @type {number} */
     this._strength = this.options.rampMs > 0 ? 0 : 1;
+    /** @type {boolean} */
     this._rampActive = false;
+    /** @type {number} */
     this._baseScale = 0;
+    /** @type {{r: Element, b: Element} | null} */
     this.causticDisplacementNodes = null;
 
+    /** @type {string} */
     this.filterId = `liquid-glass-refraction-${nextFilterId++}`;
+    /** @type {HTMLCanvasElement | null} */
     this.canvas = document.createElement("canvas");
+    /** @type {CanvasRenderingContext2D | null} */
     this.ctx = this.canvas.getContext("2d", { willReadFrequently: true });
     if (!this.ctx) {
       this.enabled = false;
@@ -363,13 +483,18 @@ export class LiquidGlassRefraction {
     }
 
     instanceCount++;
+    /** @type {string | null} */
     this._lastGeometry = null;
+    /** @type {number} */
     this._mapGeneration = 0;
+    /** @type {string | null} */
     this._mapObjectUrl = null;
+    /** @type {number | null} */
     this._resizeDebounceTimer = null;
 
     // Capture the pane's stylesheet frost before we override it, so the
     // lens can be chained in front of the exact same blur/saturation.
+    /** @type {string} */
     this._inheritedFrost = "";
     try {
       const computed = window.getComputedStyle(this.element).backdropFilter;
@@ -383,8 +508,10 @@ export class LiquidGlassRefraction {
 
     this._buildFilter();
 
+    /** @type {boolean} */
     this._rafPending = false;
 
+    /** @type {ResizeObserver | null} */
     this.resizeObserver = new ResizeObserver(() => {
       if (this._resizeDebounceTimer) {
         clearTimeout(this._resizeDebounceTimer);
@@ -406,6 +533,7 @@ export class LiquidGlassRefraction {
       this.options.dispersionGain,
     );
 
+    /** @type {Element | null} */
     this.filter = document.createElementNS(SVG_NS, "filter");
     this.filter.setAttribute("id", this.filterId);
     this.filter.setAttribute("x", "0");
@@ -414,6 +542,7 @@ export class LiquidGlassRefraction {
     this.filter.setAttribute("height", "100%");
     this.filter.setAttribute("color-interpolation-filters", "sRGB");
 
+    /** @type {Element | null} */
     this.feImage = document.createElementNS(SVG_NS, "feImage");
     this.feImage.setAttribute("x", "0");
     this.feImage.setAttribute("y", "0");
@@ -423,7 +552,9 @@ export class LiquidGlassRefraction {
     this.feImage.setAttribute("result", "map");
     this.filter.appendChild(this.feImage);
 
+    /** @type {Object<string, Element> | null} */
     this.displacementNodes = {};
+    /** @type {("r" | "g" | "b")[]} */
     const channels = ["r", "g", "b"];
     for (const channel of channels) {
       const disp = document.createElementNS(SVG_NS, "feDisplacementMap");
@@ -571,6 +702,7 @@ export class LiquidGlassRefraction {
     }
 
     defs.appendChild(this.filter);
+    /** @type {{r: number, g: number, b: number}} */
     this._ratios = ratios;
   }
 
@@ -645,15 +777,18 @@ export class LiquidGlassRefraction {
         (this.options.spectralCaustic ? "smooth" : "slope"),
     });
 
-    this.canvas.width = map.width;
-    this.canvas.height = map.height;
-    const imageData = this.ctx.createImageData(map.width, map.height);
+    // `enabled` implies the constructor's canvas/ctx guards passed.
+    const canvas = /** @type {HTMLCanvasElement} */ (this.canvas);
+    const ctx = /** @type {CanvasRenderingContext2D} */ (this.ctx);
+    canvas.width = map.width;
+    canvas.height = map.height;
+    const imageData = ctx.createImageData(map.width, map.height);
     imageData.data.set(map.data);
-    this.ctx.putImageData(imageData, 0, 0);
+    ctx.putImageData(imageData, 0, 0);
 
     this._mapGeneration += 1;
     const generation = this._mapGeneration;
-    this.canvas.toBlob((blob) => {
+    canvas.toBlob((blob) => {
       // Drop stale encodes: a newer update() ran while this one encoded.
       if (!blob || !this.enabled || generation !== this._mapGeneration) {
         return;
@@ -662,7 +797,13 @@ export class LiquidGlassRefraction {
         URL.revokeObjectURL(this._mapObjectUrl);
       }
       this._mapObjectUrl = URL.createObjectURL(blob);
-      this.feImage.setAttribute("href", this._mapObjectUrl);
+      // feImage is non-null here: dispose() nulls it only after setting
+      // enabled = false, which makes update() return before this toBlob
+      // callback can run.
+      /** @type {Element} */ (this.feImage).setAttribute(
+        "href",
+        this._mapObjectUrl,
+      );
     }, "image/png");
 
     // feDisplacementMap offset = scale · (channel − 0.5); the map encodes

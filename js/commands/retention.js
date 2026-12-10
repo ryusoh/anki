@@ -9,6 +9,13 @@ import { formatRange, DEFAULT_RANGE } from "#js/utils/timeRange.js";
 
 const Chart = window.Chart;
 
+/**
+ * Chart.js instance surface used by this module (mirrors the typedef in
+ * legendToggle.js).
+ * @typedef {import("#js/commands/legendToggle.js").ChartInstance} ChartInstance
+ */
+
+/** @type {ChartInstance | null} */
 let retentionChart = null;
 
 export function destroyRetentionChart() {
@@ -18,8 +25,19 @@ export function destroyRetentionChart() {
   }
 }
 
+/**
+ * @typedef {Object} RetentionEntry
+ * @property {string} date - YYYY-MM-DD
+ * @property {number} retention - fraction retained (0-1)
+ */
+
+/**
+ * @param {RetentionEntry[]} data
+ */
 export function renderRetentionChart(data) {
-  const canvas = document.getElementById("runningAmountCanvas");
+  const canvas = /** @type {HTMLCanvasElement | null} */ (
+    document.getElementById("runningAmountCanvas")
+  );
   const section = document.getElementById("runningAmountSection");
   const legend = document.getElementById("chartLegend");
 
@@ -116,7 +134,7 @@ export function renderRetentionChart(data) {
             ticks: {
               color: "#f0b90b",
               font: { family: "JetBrains Mono, monospace", size: 10 },
-              callback: (value) => value + "%",
+              callback: (/** @type {string | number} */ value) => value + "%",
             },
             grid: { color: "rgba(255,255,255,0.1)" },
             title: {
@@ -135,14 +153,15 @@ export function renderRetentionChart(data) {
             titleFont: { family: "JetBrains Mono, monospace", size: 12 },
             bodyFont: { family: "JetBrains Mono, monospace", size: 11 },
             callbacks: {
-              title: (items) => {
+              title: (/** @type {{ label: string }[]} */ items) => {
                 let title = "";
                 for (let i = 0; i < items.length; i++) {
                   title += (i > 0 ? "\n" : "") + items[i].label;
                 }
                 return title;
               },
-              label: (ctx) => `Retention: ${ctx.raw}%`,
+              label: (/** @type {{ raw: string | number }} */ ctx) =>
+                `Retention: ${ctx.raw}%`,
             },
           },
         },
@@ -150,13 +169,14 @@ export function renderRetentionChart(data) {
     });
   } catch (error) {
     console.error("Failed to render retention chart:", error);
+    const message = /** @type {Error} */ (error).message;
     const empty = document.getElementById("runningAmountEmpty");
     if (empty) {
       empty.style.display = "block";
-      empty.textContent = "Chart rendering failed: " + error.message;
+      empty.textContent = "Chart rendering failed: " + message;
     }
     section.classList.remove("is-hidden");
-    return { success: false, error: error.message };
+    return { success: false, error: message };
   }
 
   section.classList.remove("is-hidden");
@@ -182,9 +202,12 @@ export function showRetention(rangeKey = DEFAULT_RANGE) {
   const rangeLabel = rangeKey || DEFAULT_RANGE;
   const rangeText = formatRange(rangeLabel);
 
-  const result = renderRetentionChart(data);
+  // showRetention always renders the global (non-by-deck) slice.
+  const result = renderRetentionChart(
+    /** @type {import("#js/commands/reviews.js").ReviewEntry[]} */ (data),
+  );
   if (result.success) {
     return `Rendered retention rate chart (${rangeText}).`;
   }
-  return result.error;
+  return /** @type {string} */ (result.error);
 }

@@ -14,6 +14,19 @@ import {
 const PROMPT = "lz@anki:~$";
 let statsReady = false;
 
+/**
+ * @typedef {Object} HistoryState
+ * @property {string[]} entries
+ * @property {number} index
+ */
+
+/**
+ * @typedef {Object} AutocompleteState
+ * @property {string[]} suggestions
+ * @property {number} currentIndex
+ * @property {string} originalInput
+ */
+
 // Focus terminal input when clicking anywhere on the terminal
 document.addEventListener("DOMContentLoaded", () => {
   const terminal = document.getElementById("terminal");
@@ -28,6 +41,10 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 });
 
+/**
+ * @param {string} text
+ * @param {string} [variant]
+ */
 function appendLine(text, variant = "info") {
   const terminalOutput = document.getElementById("terminalOutput");
   if (!terminalOutput) return;
@@ -45,6 +62,9 @@ function appendLine(text, variant = "info") {
   terminalOutput.scrollTop = terminalOutput.scrollHeight;
 }
 
+/**
+ * @param {string} command
+ */
 function printPrompt(command) {
   appendLine(`${PROMPT} ${command}`, "prompt");
 }
@@ -56,6 +76,10 @@ function clearTerminal() {
   }
 }
 
+/**
+ * @param {string} rawInput
+ * @param {HistoryState} historyState
+ */
 function handleCommandWrapper(rawInput, historyState) {
   const input = (rawInput || "").trim();
   printPrompt(input);
@@ -91,12 +115,17 @@ function handleCommandWrapper(rawInput, historyState) {
 }
 
 // Tab autocomplete state
+/** @type {AutocompleteState} */
 let autocompleteState = {
   suggestions: [],
   currentIndex: 0,
   originalInput: "",
 };
 
+/**
+ * @param {HTMLInputElement} input
+ * @param {HistoryState} historyState
+ */
 function setupAutocomplete(input, historyState) {
   input.addEventListener("keydown", (event) => {
     // Tab key for autocomplete
@@ -202,13 +231,18 @@ function setupAutocomplete(input, historyState) {
   });
 }
 
+/**
+ * @param {HistoryState} historyState
+ */
 function attachCommandTriggers(historyState) {
   const elements = document.querySelectorAll("[data-command]");
   elements.forEach((element) => {
     element.addEventListener("click", (event) => {
       event.preventDefault();
       const command = element.getAttribute("data-command");
-      const input = document.getElementById("terminalInput");
+      const input = /** @type {HTMLInputElement | null} */ (
+        document.getElementById("terminalInput")
+      );
       if (!command || !input) return;
       handleCommandWrapper(command, historyState);
       input.value = "";
@@ -234,7 +268,10 @@ async function fetchReviewStatsData() {
 }
 
 window.initCustomStats = function (data) {
-  if (data) window.customStatsData = data;
+  if (data) {
+    window.customStatsData =
+      /** @type {NonNullable<Window["customStatsData"]>} */ (data);
+  }
   const payload = window.customStatsData;
   statsReady = !!(payload && Array.isArray(payload.futureDue));
   return statsReady;
@@ -265,7 +302,10 @@ async function bootstrapReviewStats() {
 }
 
 function initTerminal() {
-  const terminalInput = document.getElementById("terminalInput");
+  const terminalInput = /** @type {HTMLInputElement | null} */ (
+    document.getElementById("terminalInput")
+  );
+  /** @type {HistoryState} */
   const historyState = { entries: [], index: 0 };
 
   if (terminalInput) {

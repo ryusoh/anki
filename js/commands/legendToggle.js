@@ -36,6 +36,7 @@ export function isLabelHidden(label) {
  * @property {ChartData} data
  * @property {(index: number) => ChartDatasetMeta} getDatasetMeta
  * @property {(mode?: string) => void} update
+ * @property {() => void} destroy
  */
 
 /**

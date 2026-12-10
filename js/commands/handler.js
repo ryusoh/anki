@@ -21,6 +21,12 @@ const commandTrie = createCommandTrie();
 
 export { parseRange, isValidRange, DEFAULT_RANGE, RANGE_HELP };
 
+/**
+ * Terminal output sink: appends a styled line to the terminal.
+ * @typedef {(text: string, className?: string) => void} AppendLine
+ */
+
+/** @type {string | null} */
 let currentChart = null;
 let activeTimeRange = DEFAULT_RANGE;
 
@@ -77,6 +83,15 @@ export function clearCurrentChart() {
   currentChart = null;
 }
 
+/**
+ * @param {"due" | "reviews" | "retention"} chartType
+ * @param {boolean} isTime
+ * @param {boolean} isDeck
+ * @param {boolean} isCumulative
+ * @param {AppendLine} appendLine
+ * @param {string} [rangeOverride]
+ * @returns {{handled: boolean, command: string, range: string}}
+ */
 function updateChartState(
   chartType,
   isTime,
@@ -106,7 +121,7 @@ function updateChartState(
     currentChart = isDeck ? "due-deck" : "due";
     activeTimeRange = range;
     return { handled: true, command: currentChart, range };
-  } else if (chartType === "retention") {
+  } else {
     const message = showRetention(range);
     appendLine(message, "success");
     currentChart = "retention";
@@ -115,6 +130,10 @@ function updateChartState(
   }
 }
 
+/**
+ * @param {string} normalized
+ * @param {AppendLine} appendLine
+ */
 function handleTimeRangeShortcut(normalized, appendLine) {
   // Auto-unzoom if zoomed
   if (getZoomState()) {
@@ -152,7 +171,15 @@ function handleTimeRangeShortcut(normalized, appendLine) {
   }
 }
 
+/**
+ * Plot/switch shortcut table. `due` entries only carry `deck`; `reviews`
+ * entries carry the full flag set, so the union discriminates on `chart`.
+ * @typedef {{chart: "due", deck: boolean}} DueShortcut
+ * @typedef {{chart: "reviews", time: boolean, deck: boolean, cum: boolean}} ReviewsShortcut
+ */
+
 // Plot shortcuts mapping
+/** @type {Object<string, DueShortcut | ReviewsShortcut>} */
 const PLOT_SHORTCUTS = {
   pd: { chart: "due", deck: false },
   pr: { chart: "reviews", time: false, deck: false, cum: false },
@@ -167,6 +194,7 @@ const PLOT_SHORTCUTS = {
 };
 
 // Switch shortcuts
+/** @type {Object<string, DueShortcut | ReviewsShortcut>} */
 const SWITCH_SHORTCUTS = {
   d: { chart: "due", deck: false },
   dd: { chart: "due", deck: true },
@@ -180,6 +208,10 @@ const SWITCH_SHORTCUTS = {
   rtd: { chart: "reviews", time: true, deck: true, cum: false },
 };
 
+/**
+ * @param {string} normalized
+ * @param {AppendLine} appendLine
+ */
 function applyPlotShortcut(normalized, appendLine) {
   const s = PLOT_SHORTCUTS[normalized];
   if (!s) return null;
@@ -195,6 +227,10 @@ function applyPlotShortcut(normalized, appendLine) {
   return res;
 }
 
+/**
+ * @param {string} normalized
+ * @param {AppendLine} appendLine
+ */
 function applySwitchShortcut(normalized, appendLine) {
   const s = SWITCH_SHORTCUTS[normalized];
   if (!s) return null;
@@ -205,13 +241,17 @@ function applySwitchShortcut(normalized, appendLine) {
 }
 
 function currentReviewsFlags() {
+  const chart = /** @type {string} */ (currentChart);
   return {
-    isCumulative: currentChart.endsWith("-cumulative"),
-    isTime: currentChart.includes("time"),
-    isDeck: currentChart.includes("deck"),
+    isCumulative: chart.endsWith("-cumulative"),
+    isTime: chart.includes("time"),
+    isDeck: chart.includes("deck"),
   };
 }
 
+/**
+ * @param {AppendLine} appendLine
+ */
 function handleDeckToggle(appendLine) {
   if (currentChart && currentChart.startsWith("reviews")) {
     const flags = currentReviewsFlags();
@@ -231,6 +271,10 @@ function handleDeckToggle(appendLine) {
   return updateChartState("reviews", false, true, false, appendLine);
 }
 
+/**
+ * @param {string} normalized
+ * @param {AppendLine} appendLine
+ */
 function handleAbbreviations(normalized, appendLine) {
   if (normalized === "h" || normalized === "?") {
     showHelp(appendLine);
@@ -314,6 +358,11 @@ function handleAbbreviations(normalized, appendLine) {
   return null;
 }
 
+/**
+ * @param {string} normalized
+ * @param {string} activeTimeRange
+ * @param {AppendLine} appendLine
+ */
 function handlePlotCommand(normalized, activeTimeRange, appendLine) {
   const plotMatch = normalized.match(
     /^plot\s+(due\s+deck|due|reviews\s+time\s+deck\s+cumulative|reviews\s+deck\s+time\s+cumulative|reviews\s+deck\s+cumulative|reviews\s+time\s+cumulative|reviews\s+cumulative|reviews\s+time\s+deck|reviews\s+deck\s+time|reviews\s+deck|reviews\s+time|reviews|retention)\s*(.*)$/,
@@ -462,10 +511,22 @@ function handlePlotCommand(normalized, activeTimeRange, appendLine) {
   return null;
 }
 
+/**
+ * @typedef {Object} RangeCommandSpec
+ * @property {RegExp} re
+ * @property {number} rangeGroup - capture group holding the optional range
+ * @property {string} name
+ * @property {"due" | "reviews" | "retention"} chart
+ * @property {[boolean, boolean, boolean]} flags - [isTime, isDeck, isCumulative]
+ * @property {string[]} [skipIfIncludes]
+ * @property {string[]} [skipIfStartsWith]
+ */
+
 // `<chart> [modifier...] [range]` commands, tried in order. `flags` are the
 // [isTime, isDeck, isCumulative] arguments to updateChartState; a spec whose
 // guard matches nothing is skipped so a later spec (or the `show` handler)
 // can take it.
+/** @type {RangeCommandSpec[]} */
 const RANGE_COMMAND_SPECS = [
   {
     re: /^due\s+deck(?:\s+(.+))?$/,
@@ -557,6 +618,12 @@ const RANGE_COMMAND_SPECS = [
   },
 ];
 
+/**
+ * @param {RangeCommandSpec} spec
+ * @param {string} normalized
+ * @param {string} activeTimeRange
+ * @param {AppendLine} appendLine
+ */
 function handleRangeSpec(spec, normalized, activeTimeRange, appendLine) {
   const m = normalized.match(spec.re);
   if (!m) return null;
@@ -591,6 +658,11 @@ function handleRangeSpec(spec, normalized, activeTimeRange, appendLine) {
   return null;
 }
 
+/**
+ * @param {string} normalized
+ * @param {string} activeTimeRange
+ * @param {AppendLine} appendLine
+ */
 function handleRegexCommands(normalized, activeTimeRange, appendLine) {
   for (const spec of RANGE_COMMAND_SPECS) {
     const res = handleRangeSpec(spec, normalized, activeTimeRange, appendLine);
@@ -625,6 +697,10 @@ function handleRegexCommands(normalized, activeTimeRange, appendLine) {
   return null;
 }
 
+/**
+ * @param {string} input
+ * @param {AppendLine} appendLine
+ */
 export function handleCommand(input, appendLine) {
   const normalized = input.toLowerCase().trim();
 
@@ -689,6 +765,9 @@ export function handleCommand(input, appendLine) {
   return { handled: false };
 }
 
+/**
+ * @param {AppendLine} appendLine
+ */
 export function showHelp(appendLine) {
   appendLine("Available commands:", "muted");
   appendLine(" - help: show this message", "muted");
@@ -740,6 +819,9 @@ export function showHelp(appendLine) {
   appendLine("  z                              - Toggle zoom", "muted");
 }
 
+/**
+ * @param {AppendLine} appendLine
+ */
 export function listCharts(appendLine) {
   appendLine("Charts available:", "muted");
   appendLine(" - plot due [range]: stacked mature vs. young cards", "muted");
