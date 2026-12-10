@@ -4,14 +4,47 @@
 const MAX_N = 8;
 const POINTER_SMOOTHING = 0.08;
 
+/**
+ * @typedef {Object} QuantumState
+ * @property {number} nx
+ * @property {number} ny
+ */
+
+/**
+ * @typedef {Object} QuantumUniforms
+ * @property {{value: number}} time
+ * @property {{value: number}} nx
+ * @property {{value: number}} ny
+ * @property {{value: number}} normalizationX
+ * @property {{value: number}} normalizationY
+ * @property {{value: import("three").Vector2}} pointer
+ * @property {{value: import("three").Vector2}} pointerTarget
+ * @property {{value: number}} energy
+ * @property {{value: number}} degeneracy
+ */
+
+/**
+ * @callback StateChangeFn
+ * @returns {void}
+ */
+
+/**
+ * @callback InvalidateRectFn
+ * @returns {void}
+ */
+
 const factorialCache = new Map([
   [0, 1],
   [1, 1],
 ]);
 
+/**
+ * @param {number} n
+ * @returns {number}
+ */
 function factorial(n) {
   if (factorialCache.has(n)) {
-    return factorialCache.get(n);
+    return /** @type {number} */ (factorialCache.get(n));
   }
   let result = 1;
   for (let i = 2; i <= n; i += 1) {
@@ -21,6 +54,10 @@ function factorial(n) {
   return result;
 }
 
+/**
+ * @param {number} n
+ * @returns {number}
+ */
 function normalization(n) {
   return 1 / Math.sqrt(Math.pow(2, n) * factorial(n) * Math.sqrt(Math.PI));
 }
@@ -37,13 +74,27 @@ async function loadThree() {
   const module = await import("three");
   return module;
 }
+/**
+ * @param {number} value
+ * @param {number} min
+ * @param {number} max
+ * @returns {number}
+ */
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 
+/**
+ * @param {HTMLElement} container
+ * @param {HTMLElement} surface
+ * @param {QuantumState} state
+ * @param {QuantumUniforms} uniforms
+ * @param {StateChangeFn} onStateChange
+ * @returns {{invalidateRect: InvalidateRectFn}}
+ */
 function initControls(container, surface, state, uniforms, onStateChange) {
   document.addEventListener("keydown", (event) => {
-    const target = event.target;
+    const target = /** @type {HTMLElement | null} */ (event.target);
     const tag = target?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable) {
       return;
@@ -75,12 +126,18 @@ function initControls(container, surface, state, uniforms, onStateChange) {
   });
 
   let pointerActive = false;
+  /** @type {number | null} */
   let pointerId = null;
   let start = { x: 0, y: 0, nx: state.nx, ny: state.ny };
 
+  /** @type {{left: number, top: number, width: number, height: number} | null} */
   let cachedRect = null;
   let ticking = false;
 
+  /**
+   * @param {number} pageX
+   * @param {number} pageY
+   */
   const updatePointerUniform = (pageX, pageY) => {
     let rect = cachedRect;
     if (!rect) {
@@ -97,6 +154,7 @@ function initControls(container, surface, state, uniforms, onStateChange) {
     uniforms.pointerTarget.value.set(px, 1 - py);
   };
 
+  /** @param {PointerEvent} event */
   const onPointerDown = (event) => {
     pointerActive = true;
     pointerId = event.pointerId;
@@ -118,6 +176,7 @@ function initControls(container, surface, state, uniforms, onStateChange) {
     container.classList.add("is-dragging");
   };
 
+  /** @param {PointerEvent} event */
   const onPointerMove = (event) => {
     if (!pointerActive) {
       updatePointerUniform(event.pageX, event.pageY);
@@ -152,6 +211,7 @@ function initControls(container, surface, state, uniforms, onStateChange) {
     }
   };
 
+  /** @param {PointerEvent} event */
   const releasePointer = (event) => {
     if (pointerId !== event.pointerId) {
       return;
@@ -193,7 +253,9 @@ function initControls(container, surface, state, uniforms, onStateChange) {
       uniforms.pointerTarget.value.set(0.5, 0.5);
     }
   });
-  surface.addEventListener("contextmenu", (event) => event.preventDefault());
+  surface.addEventListener("contextmenu", (/** @type {MouseEvent} */ event) =>
+    event.preventDefault(),
+  );
 
   window.addEventListener(
     "blur",
@@ -212,6 +274,11 @@ function initControls(container, surface, state, uniforms, onStateChange) {
   };
 }
 
+/**
+ * @param {typeof import("three")} THREE
+ * @param {QuantumUniforms} uniforms
+ * @returns {import("three").ShaderMaterial}
+ */
 function buildShaderMaterial(THREE, uniforms) {
   const sharedGLSL = `
         const int MAX_H_ORDER = 12;
@@ -336,6 +403,11 @@ function buildShaderMaterial(THREE, uniforms) {
   });
 }
 
+/**
+ * @param {typeof import("three")} THREE
+ * @param {HTMLElement} container
+ * @returns {import("three").WebGLRenderer}
+ */
 function initRenderer(THREE, container) {
   const renderer = new THREE.WebGLRenderer({
     antialias: true,
@@ -349,6 +421,10 @@ function initRenderer(THREE, container) {
   return renderer;
 }
 
+/**
+ * @param {typeof import("three")} THREE
+ * @returns {import("three").WebGLRenderer}
+ */
 function initBackgroundRenderer(THREE) {
   const renderer = new THREE.WebGLRenderer({
     antialias: true,
@@ -363,6 +439,16 @@ function initBackgroundRenderer(THREE) {
   return renderer;
 }
 
+/**
+ * @param {typeof import("three")} THREE
+ * @param {QuantumUniforms} uniforms
+ * @returns {{
+ *   scene: import("three").Scene,
+ *   camera: import("three").PerspectiveCamera,
+ *   waveGroup: import("three").Group,
+ *   halo: import("three").Mesh,
+ * }}
+ */
 function createScene(THREE, uniforms) {
   const scene = new THREE.Scene();
 
@@ -425,6 +511,15 @@ function createScene(THREE, uniforms) {
   return { scene, camera, waveGroup, halo };
 }
 
+/**
+ * @param {typeof import("three")} THREE
+ * @returns {{
+ *   scene: import("three").Scene,
+ *   camera: import("three").PerspectiveCamera,
+ *   particles: import("three").Points,
+ *   material: import("three").ShaderMaterial,
+ * }}
+ */
 function createBackgroundLayer(THREE) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 120);
@@ -486,13 +581,16 @@ function createBackgroundLayer(THREE) {
   return { scene, camera, particles, material };
 }
 
+/**
+ * @param {HTMLElement} container
+ */
 function bakeOfflineFallback(container) {
   container.classList.add("is-offline");
   const canvas = document.createElement("canvas");
   canvas.width = 320;
   canvas.height = 320;
   canvas.className = "quantum-offline";
-  const ctx = canvas.getContext("2d");
+  const ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d"));
 
   const drawNoise = () => {
     const imageData = ctx.createImageData(canvas.width, canvas.height);
@@ -572,6 +670,7 @@ function init() {
           : Date.now();
       let lastTime = nowMs;
 
+      /** @param {number} now */
       const render = (now) => {
         const delta = now - lastTime;
         lastTime = now;
@@ -599,7 +698,9 @@ function init() {
         halo.position.y = Math.sin(timeSeconds * 0.6) * 0.12;
 
         backgroundMaterial.uniforms.time.value = timeSeconds;
-        backgroundMaterial.uniforms.pointer.value.copy(currentPointer);
+        /** @type {import("three").Vector2} */ (
+          backgroundMaterial.uniforms.pointer.value
+        ).copy(currentPointer);
         backgroundParticles.rotation.y += delta * 0.00022;
         backgroundParticles.rotation.z += delta * 0.00011;
 

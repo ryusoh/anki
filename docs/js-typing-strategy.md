@@ -17,7 +17,7 @@ migrating to TypeScript, and how the whitelist grows.
 
 ## Status
 
-- `jsconfig.json` checks `js/types/*.d.ts` plus **34 first-party modules** under `js/` (`js/utils/host.js`, `js/utils/timeRange.js`, `js/utils/trie.js`, `js/commands/{legendToggle,zoom,retention,reviews,due,handler}.js`, `js/terminal.js`, `js/quantum_shader.js`, `js/nav_prefetch.js`, `js/ambient/*`, `js/ui/*`, `js/loader/*`, `js/config/assetClasses.js`, `js/config.js`, `js/cursor-init.js`, `js/mobile_ambient_bootstrap.js`, `js/graph/graph.js`) under `"strict": true` and `"checkJs": true`.
+- `jsconfig.json` checks `js/types/*.d.ts` plus **34 first-party modules** under `js/` (`js/utils/host.js`, `js/utils/timeRange.js`, `js/utils/trie.js`, `js/commands/{legendToggle,zoom,retention,reviews,due,handler}.js`, `js/terminal.js`, `js/ambient/quantum_shader.js`, `js/ui/nav_prefetch.js`, `js/ambient/*`, `js/ui/*`, `js/loader/*`, `js/config/assetClasses.js`, `js/config.js`, `js/cursor-init.js`, `js/mobile_ambient_bootstrap.js`, `js/graph/graph.js`) under `"strict": true` and `"checkJs": true`.
 - `package.json`'s `"imports"` field (`#js/*` → `./js/*`, `#ui/*` →
   `./js/ui/*`) resolves correctly under `moduleResolution: "bundler"` — no
   extra `paths` config needed in `jsconfig.json`.
@@ -79,6 +79,22 @@ String(e)` (two arms, one usually dark).
 - **Trust `npx tsc -p jsconfig.json` over IDE squiggles.** Editor tsservers
   analyse buffer snapshots with their own bundled TypeScript; the repo pins
   `"typescript": "^7.0.2"` and the gate is the CLI result.
+- **`include` paths that don't exist are silently ignored.** A misspelled or
+  moved path in `jsconfig.json` compiles fine and reports zero errors for
+  that file — a false "done". After adding a path, `ls` the file (or glob
+  it) to confirm it exists, and confirm the error count actually changed.
+- **tsc diagnostics go to stdout, not stderr.** When tallying a full-repo
+  scan in a script, parse `stdout + stderr` together; parsing only
+  `stderr` reports "0 errors" on a tree full of them.
+- **No `{function(): T}` closure types in JSDoc here.** TS 7.0.2 rejects
+  inline function-type literals in `@typedef`/`@param`/`@returns` (TS1003/
+  TS1005). Declare `@callback Name` with an `@returns {T}` and reference
+  `Name` instead.
+- **`in`-narrowing misfires against lib.dom.** `"requestIdleCallback" in
+window` narrows the `else` branch to `never` (lib.dom declares the
+  property), so code there becomes untypeable. Use
+  `typeof window.requestIdleCallback === "function"` for feature detection
+  under `checkJs`.
 
 ## Expanding the whitelist
 

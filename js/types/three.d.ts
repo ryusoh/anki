@@ -12,6 +12,15 @@ declare module "three" {
     setHSL(h: number, s: number, l: number): this;
   }
 
+  export class Vector2 {
+    constructor(x?: number, y?: number);
+    x: number;
+    y: number;
+    set(x: number, y: number): this;
+    copy(vector: Vector2): this;
+    lerp(vector: Vector2, alpha: number): this;
+  }
+
   export class Vector3 {
     constructor(x?: number, y?: number, z?: number);
     x: number;
@@ -37,23 +46,37 @@ declare module "three" {
     dispose(): void;
   }
 
+  export class PlaneGeometry extends BufferGeometry {
+    constructor(
+      width: number,
+      height: number,
+      widthSegments?: number,
+      heightSegments?: number,
+    );
+  }
+
+  export class RingGeometry extends BufferGeometry {
+    constructor(innerRadius: number, outerRadius: number, segments: number);
+  }
+
   export class Material {
     dispose(): void;
   }
 
   export interface ShaderMaterialParams {
-    uniforms?: Record<string, { value: number }>;
+    uniforms?: Record<string, { value: unknown }>;
     vertexShader?: string;
     fragmentShader?: string;
     transparent?: boolean;
     depthWrite?: boolean;
     depthTest?: boolean;
+    side?: number;
     blending?: number;
   }
 
   export class ShaderMaterial extends Material {
     constructor(params?: ShaderMaterialParams);
-    uniforms: Record<string, { value: number }>;
+    uniforms: Record<string, { value: unknown }>;
   }
 
   export class LineBasicMaterial extends Material {
@@ -69,6 +92,13 @@ declare module "three" {
     position: Vector3;
     rotation: { x: number; y: number; z: number };
     add(...objects: Object3D[]): this;
+    lookAt(x: number, y: number, z: number): void;
+  }
+
+  export class Group extends Object3D {}
+
+  export class Mesh extends Object3D {
+    constructor(geometry: BufferGeometry, material: Material);
   }
 
   export class Scene extends Object3D {
@@ -86,8 +116,9 @@ declare module "three" {
   export class WebGLRenderer {
     constructor(params?: { antialias?: boolean; alpha?: boolean });
     domElement: HTMLCanvasElement;
-    setSize(width: number, height: number): void;
+    setSize(width: number, height: number, updateStyle?: boolean): void;
     setPixelRatio(ratio: number): void;
+    setClearColor(color: number, alpha?: number): void;
     render(scene: Scene, camera: PerspectiveCamera): void;
   }
 
@@ -116,6 +147,7 @@ declare module "three" {
   export const sRGBEncoding: number;
   export const DynamicDrawUsage: number;
   export const AdditiveBlending: number;
+  export const DoubleSide: number;
 }
 
 declare module "three/examples/jsm/controls/OrbitControls.js" {
