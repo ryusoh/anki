@@ -8,16 +8,15 @@ migrating to TypeScript, and how the whitelist grows.
 - **No `.js` → `.ts` migration.** `js/` has **no build step** (see
   `AGENTS.md`'s Layout section); introducing `.ts` would force one.
 - **The cheap alternative:** `jsconfig.json` with `"strict": true` and
-  `checkJs`, applied to a small, incrementally-growing `include` whitelist.
-  JSDoc annotations only — no `.ts`, no runtime change.
+  `checkJs`, applied to an `include` list that grew incrementally until it
+  covered all of `js/`. JSDoc annotations only — no `.ts`, no runtime change.
 - Wired into `make typecheck-js`, part of `VERIFY_GATE` in the `Makefile` (so
   `make verify` / `make precommit SKIP=1` / CI all run it) — **blocking**.
-  Since the whitelist starts small, this never fails on an unannotated file
-  outside it; it only fails if a whitelisted file regresses.
+  With full coverage this fails if any file under `js/` regresses.
 
 ## Status
 
-- `jsconfig.json` checks `js/types/*.d.ts` plus **34 first-party modules** under `js/` (`js/utils/host.js`, `js/utils/timeRange.js`, `js/utils/trie.js`, `js/commands/{legendToggle,zoom,retention,reviews,due,handler}.js`, `js/terminal.js`, `js/ambient/quantum_shader.js`, `js/ui/nav_prefetch.js`, `js/ambient/*`, `js/ui/*`, `js/loader/*`, `js/config/assetClasses.js`, `js/config.js`, `js/cursor-init.js`, `js/mobile_ambient_bootstrap.js`, `js/graph/graph.js`) under `"strict": true` and `"checkJs": true`.
+- `jsconfig.json` checks **all first-party code under `js/`** — `js/types/*.d.ts` plus every `js/**/*.js` — under `"strict": true` and `"checkJs": true`, with only `js/vendor/**` excluded (third-party). The whitelist grew incrementally one module at a time (the recipe is kept below for future additions, e.g. a new module that lands unannotated); it reached full coverage in December 2026.
 - `package.json`'s `"imports"` field (`#js/*` → `./js/*`, `#ui/*` →
   `./js/ui/*`) resolves correctly under `moduleResolution: "bundler"` — no
   extra `paths` config needed in `jsconfig.json`.
@@ -28,8 +27,8 @@ migrating to TypeScript, and how the whitelist grows.
 ## Rules
 
 - **Never** use `any`, `@ts-ignore`, `@ts-nocheck`, `@ts-expect-error`, or an
-  `eslint-disable` to silence a strict error — type it correctly or leave the
-  file out of the whitelist.
+  `eslint-disable` to silence a strict error — type it correctly. (With full
+  coverage there is no "outside the whitelist" to hide in.)
 - **Never add `@types/node`** — this is browser-facing webview code; Node
   ambient types aren't needed and can drag in unrelated globals.
 - `js/vendor/**` is permanently excluded (third-party, not ours to type).
@@ -96,7 +95,12 @@ window` narrows the `else` branch to `never` (lib.dom declares the
   `typeof window.requestIdleCallback === "function"` for feature detection
   under `checkJs`.
 
-## Expanding the whitelist
+## Expanding the whitelist (historical recipe — coverage is now full)
+
+The whitelist grew one module at a time until December 2026, when the last
+modules reached zero and `include` became `["js/types/*.d.ts", "js/**/*.js"]`.
+For a future module that lands unannotated (or when reviving this process in
+another repo):
 
 1. Run `npx tsc -p jsconfig.json` — if it's clean, pick the first-party file
    with the fewest strict errors (check the full-repo scan by temporarily
