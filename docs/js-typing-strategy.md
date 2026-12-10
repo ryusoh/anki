@@ -17,7 +17,7 @@ migrating to TypeScript, and how the whitelist grows.
 
 ## Status
 
-- `jsconfig.json` checks `js/types/*.d.ts` plus **21 first-party modules** under `js/` (`js/utils/host.js`, `js/utils/timeRange.js`, `js/utils/trie.js`, `js/commands/{legendToggle,zoom}.js`, `js/ambient/*`, `js/ui/*`, `js/loader/*`, `js/config/assetClasses.js`, `js/cursor-init.js`, `js/mobile_ambient_bootstrap.js`) under `"strict": true` and `"checkJs": true`.
+- `jsconfig.json` checks `js/types/*.d.ts` plus **34 first-party modules** under `js/` (`js/utils/host.js`, `js/utils/timeRange.js`, `js/utils/trie.js`, `js/commands/{legendToggle,zoom,retention,reviews,due,handler}.js`, `js/terminal.js`, `js/quantum_shader.js`, `js/nav_prefetch.js`, `js/ambient/*`, `js/ui/*`, `js/loader/*`, `js/config/assetClasses.js`, `js/config.js`, `js/cursor-init.js`, `js/mobile_ambient_bootstrap.js`, `js/graph/graph.js`) under `"strict": true` and `"checkJs": true`.
 - `package.json`'s `"imports"` field (`#js/*` → `./js/*`, `#ui/*` →
   `./js/ui/*`) resolves correctly under `moduleResolution: "bundler"` — no
   extra `paths` config needed in `jsconfig.json`.
@@ -42,6 +42,43 @@ migrating to TypeScript, and how the whitelist grows.
   as an absolute filesystem path. To type web-root imports without pulling untyped
   scripts into compilation, use wildcard pattern declarations (`declare module "*/<file>.js"`)
   in a pure ambient `.d.ts`.
+
+## Annotation recipes (fmt- and coverage-safe)
+
+Patterns that survived bringing 14 modules to zero — prefer them over
+near-neighbours that `make fmt` or the c8 branch floor (`package.json`'s
+`"c8"` thresholds) will bite:
+
+- **Inline `/** @type */` casts are fmt-fragile.** On long or nested
+  expressions Prettier reflows parentheses and can re-attach the cast to a
+  different subexpression — the file still parses, but tsc then type-checks
+  the inner expression against the asserted type, producing TS2571/TS2352
+  errors that appear only _after_ `make fmt`. Hoist the operand to a `const`
+  first (`const xT = /** @type {T} */ (/** @type {unknown} */ (x));`) or keep
+  the cast on one line, and re-run `npx tsc -p jsconfig.json` after `make
+fmt` whenever a file uses inline casts.
+- **One `@type` annotation per property.** Two assignments to the same
+  `this.x` carrying different JSDoc types silently conflict — TS keeps one
+  and reports the other's shape at unrelated sites. Declare the type once (at
+  the constructor or first assignment) and leave later assignments bare.
+- **Lazy caches (`this.x = this.x || fallback`)**: the first-assignment
+  self-read errors TS2565 ("used before being assigned"). Fix with a cast on
+  the self-read — `this.x = /** @type {T} */ (this.x) || fallback` — not by
+  pre-initializing in the constructor: a ctor `= null`/`= {}` makes the
+  fallback arm unreachable and drops the c8 branch floor.
+- **Match legacy semantics with casts; don't add `||` fallbacks.** Fields
+  that legacy code reads bare (yielding `NaN`/`undefined` when absent)
+  should be asserted — `/** @type {number} */ (x)` — not "repaired" with
+  `|| 0`: every new `||`/ternary arm counts toward the branch floor and the
+  existing suites won't exercise it. Catch blocks are the same story:
+  `/** @type {Error} */ (e).message` beats `e instanceof Error ? e.message :
+String(e)` (two arms, one usually dark).
+- **`/* c8 ignore next N */` counts lines.** Adding JSDoc above or inside an
+  ignored block shifts what `N` must span; a wrong `N` silently re-includes
+  those arms in the report. Recount after editing anywhere near one.
+- **Trust `npx tsc -p jsconfig.json` over IDE squiggles.** Editor tsservers
+  analyse buffer snapshots with their own bundled TypeScript; the repo pins
+  `"typescript": "^7.0.2"` and the gate is the CLI result.
 
 ## Expanding the whitelist
 

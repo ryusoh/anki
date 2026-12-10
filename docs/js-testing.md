@@ -227,6 +227,40 @@ While this loads fresh module state, **`c8` (V8 coverage) ignores coverage mappi
 - **Effect:** First-party source files loaded this way appear with **0% coverage** (or are omitted) in the coverage report.
 - **Workaround:** If coverage tracking is required for a module, import it once statically or dynamically without a query parameter.
 
+### 5. Investigating branch-coverage misses
+
+`make check-node` writes raw V8 coverage to a `mktemp -d` directory and
+deletes it once the report prints, and the repo-root `coverage/` directory
+holds stale artifacts from old runs — pointing `npx c8 report` at either comes
+up empty. To keep raw coverage for per-branch inspection (e.g.
+`--reporter=json` and its `branchMap`):
+
+```sh
+COVDIR=$(mktemp -d) && NODE_V8_COVERAGE=$COVDIR node tools/node_test_runner.mjs
+npx c8 report --temp-directory=$COVDIR --reporter=text
+```
+
+`node tools/node_test_runner.mjs` alone already prints the per-file table —
+the runner drives c8's `Report` class directly (see the comment above
+`generateCoverageReport` in `tools/node_test_runner.mjs`); the extra
+`c8 report` step is only for machine-readable detail. Exit 1 from the runner
+by itself just means the `package.json` `"c8"` floor failed.
+
+Two traps when comparing runs:
+
+- **Totals vary run to run** (~1–5%: 1575 vs 1661 total branches observed on
+  an unchanged tree) because V8 coverage only records _executed_ functions —
+  timing-sensitive suites (rAF loops, `matchMedia` mocks) occasionally skip
+  paths. Compare per-file and per-branch, never aggregate percentages across
+  runs.
+- **A typing pass regresses coverage through newly-dark branch arms** in files
+  the suites load (`||` fallbacks, `instanceof` ternaries, constructor
+  pre-inits that dead-arm a lazy `||` — see "Annotation recipes" in
+  `docs/js-typing-strategy.md`). The reliable diff is
+  `git worktree add /tmp/<name> HEAD`, run the touching test file in both
+  trees under `NODE_V8_COVERAGE`, and compare `branchMap` entries by source
+  snippet — line numbers shift between versions.
+
 ## Candidate ratchet (not yet implemented)
 
 A gate test in root `tests/` asserting that every git-tracked `*.test.{js,cjs,mjs}`
