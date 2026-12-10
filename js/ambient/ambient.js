@@ -1,14 +1,20 @@
 // Ambient background effect (shared library)
 // Expects window.Sketch and optional window.AMBIENT_CONFIG
+/**
+ * Read the `?ambient=` force flag from the query string.
+ * @returns {string|null} 'on' | 'debug' | 'trace' | null
+ */
+function readForceParam() {
+  if (typeof window.URLSearchParams === "undefined") return null;
+  if ((window.location.search || "").length > 2000) return null;
+  return new window.URLSearchParams(window.location.search || "").get(
+    "ambient",
+  );
+}
+
 (function () {
   try {
-    const usp =
-      typeof window.URLSearchParams !== "undefined"
-        ? (window.location.search || "").length > 2000
-          ? null
-          : new window.URLSearchParams(window.location.search || "")
-        : null;
-    const force = usp ? usp.get("ambient") : null; // 'on' | 'debug' | 'trace'
+    const force = readForceParam();
     const trace = force === "trace";
     const C = Object.assign(
       {

@@ -57,87 +57,91 @@ function resolveSliceWindow(entries, rangeKey) {
   return calendarSliceBounds(entries, spec);
 }
 
+function getByDeckReviewStats(payload, rangeKey) {
+  const byDeckData = payload.reviewsByDeck || {};
+  // Extract dates from global to ensure all dates are present
+  const globalData = Array.isArray(payload.reviews) ? payload.reviews : [];
+  const { start, end } = resolveSliceWindow(globalData, rangeKey);
+  const globalSlice = globalData.slice(start, end);
+
+  // Bolt: Use pre-allocated array instead of .map() to reduce garbage collection pressure.
+  // This optimization bypasses callback function overhead during layout calculations.
+  const targetDates = new Array(globalSlice.length);
+  for (let i = 0, len = globalSlice.length; i < len; i++) {
+    targetDates[i] = globalSlice[i].date;
+  }
+  const firstTargetDate = targetDates.length > 0 ? targetDates[0] : null;
+
+  const preSliceGlobalTime = 0;
+
+  // For each deck, construct an array matching targetDates
+  const processedByDeck = {};
+  const preSliceSumsByDeck = {};
+  for (const [deckName, deckEntries] of Object.entries(byDeckData)) {
+    const entryMap = new Map();
+    let preSliceCount = 0;
+    let preSliceTime = 0;
+    deckEntries.forEach((entry) => {
+      if (firstTargetDate && entry.date < firstTargetDate) {
+        preSliceCount += entry.count || 0;
+        preSliceTime += entry.time || 0;
+      }
+      entryMap.set(entry.date, entry);
+    });
+    preSliceSumsByDeck[deckName] = {
+      count: preSliceCount,
+      time: preSliceTime,
+    };
+
+    // Bolt: Use a pre-allocated array and a native for loop to initialize padded entries.
+    // Doing this minimizes Date instantiations and object allocations compared to .map() chains.
+    const paddedEntries = new Array(targetDates.length);
+    for (let i = 0, len = targetDates.length; i < len; i++) {
+      const date = targetDates[i];
+      if (entryMap.has(date)) {
+        paddedEntries[i] = entryMap.get(date);
+      } else {
+        // Empty entry
+        paddedEntries[i] = {
+          date: date,
+          count: 0,
+          time: 0,
+          time_mature: 0,
+          time_young: 0,
+          time_learn: 0,
+          time_relearn: 0,
+          time_filtered: 0,
+          mature: 0,
+          young: 0,
+          again: 0,
+          hard: 0,
+          good: 0,
+          easy: 0,
+          learn: 0,
+          review: 0,
+          relearn: 0,
+          filtered: 0,
+        };
+      }
+    }
+    processedByDeck[deckName] = paddedEntries;
+  }
+
+  return {
+    dates: targetDates,
+    byDeck: processedByDeck,
+    global: globalSlice,
+    preSliceSumsByDeck,
+    preSliceGlobalTime,
+    allTimeByDeck: byDeckData,
+  };
+}
+
 export function getReviewStatsData(rangeKey = DEFAULT_RANGE, byDeck = false) {
   const payload = window.reviewStatsData || {};
 
   if (byDeck) {
-    const byDeckData = payload.reviewsByDeck || {};
-    // Extract dates from global to ensure all dates are present
-    const globalData = Array.isArray(payload.reviews) ? payload.reviews : [];
-    const { start, end } = resolveSliceWindow(globalData, rangeKey);
-    const globalSlice = globalData.slice(start, end);
-
-    // Bolt: Use pre-allocated array instead of .map() to reduce garbage collection pressure.
-    // This optimization bypasses callback function overhead during layout calculations.
-    const targetDates = new Array(globalSlice.length);
-    for (let i = 0, len = globalSlice.length; i < len; i++) {
-      targetDates[i] = globalSlice[i].date;
-    }
-    const firstTargetDate = targetDates.length > 0 ? targetDates[0] : null;
-
-    const preSliceGlobalTime = 0;
-
-    // For each deck, construct an array matching targetDates
-    const processedByDeck = {};
-    const preSliceSumsByDeck = {};
-    for (const [deckName, deckEntries] of Object.entries(byDeckData)) {
-      const entryMap = new Map();
-      let preSliceCount = 0;
-      let preSliceTime = 0;
-      deckEntries.forEach((entry) => {
-        if (firstTargetDate && entry.date < firstTargetDate) {
-          preSliceCount += entry.count || 0;
-          preSliceTime += entry.time || 0;
-        }
-        entryMap.set(entry.date, entry);
-      });
-      preSliceSumsByDeck[deckName] = {
-        count: preSliceCount,
-        time: preSliceTime,
-      };
-
-      // Bolt: Use a pre-allocated array and a native for loop to initialize padded entries.
-      // Doing this minimizes Date instantiations and object allocations compared to .map() chains.
-      const paddedEntries = new Array(targetDates.length);
-      for (let i = 0, len = targetDates.length; i < len; i++) {
-        const date = targetDates[i];
-        if (entryMap.has(date)) {
-          paddedEntries[i] = entryMap.get(date);
-        } else {
-          // Empty entry
-          paddedEntries[i] = {
-            date: date,
-            count: 0,
-            time: 0,
-            time_mature: 0,
-            time_young: 0,
-            time_learn: 0,
-            time_relearn: 0,
-            time_filtered: 0,
-            mature: 0,
-            young: 0,
-            again: 0,
-            hard: 0,
-            good: 0,
-            easy: 0,
-            learn: 0,
-            review: 0,
-            relearn: 0,
-            filtered: 0,
-          };
-        }
-      }
-      processedByDeck[deckName] = paddedEntries;
-    }
-
-    return {
-      dates: targetDates,
-      byDeck: processedByDeck,
-      global: globalSlice,
-      preSliceSumsByDeck,
-      preSliceGlobalTime,
-      allTimeByDeck: byDeckData,
-    };
+    return getByDeckReviewStats(payload, rangeKey);
   }
 
   const allData = Array.isArray(payload.reviews) ? payload.reviews : [];
@@ -292,6 +296,423 @@ export function getGroupedDeckColor(groupIndex, subIndex, totalInGroup) {
   return `hsla(${Math.round(h)}, ${Math.round(newS)}%, ${Math.round(l)}%, ${a})`;
 }
 
+function hasReviewChartData(data, byDeck) {
+  if (byDeck) {
+    return data && data.dates && data.dates.length > 0;
+  }
+  return Array.isArray(data) && data.length > 0;
+}
+
+function buildByDeckLegendSpan(deckName, color, datasetIndex) {
+  const span = document.createElement("span");
+  span.setAttribute("data-dataset-index", datasetIndex.toString());
+  const i = document.createElement("i");
+  i.className = "legend-color";
+  i.style.background = color;
+  span.appendChild(i);
+  span.appendChild(document.createTextNode(" " + deckName));
+  return span;
+}
+
+const CATEGORY_STYLES = {
+  Mature: { bg: "rgba(72, 199, 142, 0.85)", solid: "rgba(72, 199, 142, 1)" },
+  Young: { bg: "rgba(73, 168, 236, 0.85)", solid: "rgba(73, 168, 236, 1)" },
+  Relearn: { bg: "rgba(234, 67, 53, 0.85)", solid: "rgba(234, 67, 53, 1)" },
+  Learn: { bg: "rgba(240, 185, 11, 0.85)", solid: "rgba(240, 185, 11, 1)" },
+};
+
+function buildCategoryDataset(
+  name,
+  seriesData,
+  style,
+  baselineParams,
+  isCumulative,
+) {
+  return {
+    label: name,
+    hidden: isLabelHidden(name),
+    data: seriesData,
+    backgroundColor: style.bg,
+    borderColor: isCumulative ? style.solid : "transparent",
+    hoverBackgroundColor: style.bg,
+    hoverBorderColor: isCumulative ? style.solid : "transparent",
+    stack: "reviews",
+    ...baselineParams,
+  };
+}
+
+function buildGlobalLegend(legend) {
+  if (!legend) return;
+  legend.textContent = "";
+
+  const categories = [
+    { id: "0", name: "Mature", cls: "legend-color color-mature" },
+    { id: "1", name: "Young", cls: "legend-color color-young" },
+    { id: "2", name: "Relearn", cls: "legend-color color-relearn" },
+    { id: "3", name: "Learn", cls: "legend-color color-learn" },
+  ];
+
+  for (const cat of categories) {
+    const span = document.createElement("span");
+    span.setAttribute("data-dataset-index", cat.id);
+    const i = document.createElement("i");
+    i.className = cat.cls;
+    span.appendChild(i);
+    span.appendChild(document.createTextNode(" " + cat.name));
+    legend.appendChild(span);
+  }
+
+  legend.style.display = "flex";
+  legend.style.flexWrap = "nowrap"; // reset
+}
+
+/**
+ * Per-category value transform: hours when cumulative, minutes for
+ * showTime, raw counts otherwise.
+ */
+function transformCategoryValue(timeValue, countValue, showTime, isCumulative) {
+  if (showTime) {
+    return isCumulative
+      ? Number(((timeValue || 0) / 3600).toFixed(1))
+      : Math.round((timeValue || 0) / 60);
+  }
+  return countValue || 0;
+}
+
+/**
+ * Starting running sum for a category: the pre-slice contribution in the
+ * active unit, or 0 for non-cumulative views.
+ */
+function initialSum(countValue, timeValue, showTime, isCumulative) {
+  if (!isCumulative) return 0;
+  return showTime ? Number((timeValue / 3600).toFixed(1)) : countValue;
+}
+
+function computeGlobalSeries(data, preSumObj, showTime, isCumulative) {
+  // Bolt: Replace multiple array maps with a single loop to reduce O(N) array allocations and GC pressure
+  const totalTimes = new Array(data.length);
+  const matureData = new Array(data.length);
+  const youngData = new Array(data.length);
+  const learnData = new Array(data.length);
+  const relearnData = new Array(data.length);
+
+  let runSum = initialSum(0, preSumObj.time, true, isCumulative);
+  let mSum = initialSum(
+    preSumObj.mature,
+    preSumObj.time_mature,
+    showTime,
+    isCumulative,
+  );
+  let ySum = initialSum(
+    preSumObj.young,
+    preSumObj.time_young,
+    showTime,
+    isCumulative,
+  );
+  let lSum = initialSum(
+    preSumObj.learn,
+    preSumObj.time_learn,
+    showTime,
+    isCumulative,
+  );
+  let rSum = initialSum(
+    preSumObj.relearn,
+    preSumObj.time_relearn,
+    showTime,
+    isCumulative,
+  );
+
+  for (let i = 0; i < data.length; i++) {
+    const entry = data[i];
+
+    let tTime = isCumulative
+      ? Number((entry.time / 3600).toFixed(1))
+      : Math.round(entry.time / 60);
+
+    let tMature = transformCategoryValue(
+      entry.time_mature,
+      entry.mature,
+      showTime,
+      isCumulative,
+    );
+    let tYoung = transformCategoryValue(
+      entry.time_young,
+      entry.young,
+      showTime,
+      isCumulative,
+    );
+    let tLearn = transformCategoryValue(
+      entry.time_learn,
+      entry.learn,
+      showTime,
+      isCumulative,
+    );
+    let tRelearn = transformCategoryValue(
+      entry.time_relearn,
+      entry.relearn,
+      showTime,
+      isCumulative,
+    );
+
+    if (isCumulative) {
+      runSum += tTime;
+      tTime = Number(runSum.toFixed(1));
+
+      mSum += tMature;
+      ySum += tYoung;
+      lSum += tLearn;
+      rSum += tRelearn;
+
+      tMature = Number(mSum.toFixed(1));
+      tYoung = Number(ySum.toFixed(1));
+      tLearn = Number(lSum.toFixed(1));
+      tRelearn = Number(rSum.toFixed(1));
+    }
+
+    totalTimes[i] = tTime;
+    matureData[i] = tMature;
+    youngData[i] = tYoung;
+    learnData[i] = tLearn;
+    relearnData[i] = tRelearn;
+  }
+
+  return { totalTimes, matureData, youngData, learnData, relearnData };
+}
+
+function prepareGlobalChartData(data, showTime, isCumulative, legend) {
+  // Normal mature/young/etc
+  buildGlobalLegend(legend);
+
+  // Bolt: Use pre-allocated array instead of .map() to reduce garbage collection pressure.
+  const labels = new Array(data.length);
+  for (let i = 0, len = data.length; i < len; i++) {
+    labels[i] = data[i].date;
+  }
+  const isDense = labels.length > 100;
+  const radius = isDense ? 0 : 4;
+  const preSumObj = data.preSliceSum || {
+    time: 0,
+    mature: 0,
+    young: 0,
+    learn: 0,
+    relearn: 0,
+    time_mature: 0,
+    time_young: 0,
+    time_learn: 0,
+    time_relearn: 0,
+  };
+  const series = computeGlobalSeries(data, preSumObj, showTime, isCumulative);
+
+  const baselineParams = isCumulative
+    ? {
+        type: "line",
+        fill: true,
+        stepped: true,
+        tension: 0,
+        pointRadius: 0,
+        pointHoverRadius: 4,
+        borderWidth: 0,
+      }
+    : {
+        type: "bar",
+        borderRadius: radius,
+        barPercentage: isDense ? 1.0 : 0.9,
+        categoryPercentage: isDense ? 1.0 : 0.8,
+        borderWidth: 0,
+      };
+
+  const datasets = [
+    buildCategoryDataset(
+      "Mature",
+      series.matureData,
+      CATEGORY_STYLES.Mature,
+      baselineParams,
+      isCumulative,
+    ),
+    buildCategoryDataset(
+      "Young",
+      series.youngData,
+      CATEGORY_STYLES.Young,
+      baselineParams,
+      isCumulative,
+    ),
+    buildCategoryDataset(
+      "Relearn",
+      series.relearnData,
+      CATEGORY_STYLES.Relearn,
+      baselineParams,
+      isCumulative,
+    ),
+    buildCategoryDataset(
+      "Learn",
+      series.learnData,
+      CATEGORY_STYLES.Learn,
+      baselineParams,
+      isCumulative,
+    ),
+  ];
+
+  return { labels, datasets, totalTimes: series.totalTimes };
+}
+
+function buildDeckDataset(
+  deckInfo,
+  data,
+  showTime,
+  isCumulative,
+  radius,
+  isDense,
+) {
+  const deckName = deckInfo.deckName;
+  // Fetch padded slice data
+  const deckEntries = data.byDeck[deckName];
+  if (!deckEntries) return null;
+
+  let preSum = 0;
+  const deckPreSums =
+    data.preSliceSumsByDeck && data.preSliceSumsByDeck[deckName]
+      ? data.preSliceSumsByDeck[deckName]
+      : { count: 0, time: 0 };
+
+  // Bolt: Use pre-allocated array and single loop instead of chained maps
+  const deckData = new Array(deckEntries.length);
+  if (showTime) {
+    preSum = isCumulative
+      ? Number((deckPreSums.time / 3600).toFixed(1))
+      : Math.round(deckPreSums.time / 60);
+  } else {
+    preSum = deckPreSums.count;
+  }
+
+  let runningSum = isCumulative ? preSum : 0;
+
+  for (let i = 0; i < deckEntries.length; i++) {
+    const e = deckEntries[i];
+    let val;
+    if (showTime) {
+      val = isCumulative
+        ? Number(((e.time || 0) / 3600).toFixed(1))
+        : Math.round((e.time || 0) / 60);
+    } else {
+      val = e.count || 0;
+    }
+
+    if (isCumulative) {
+      deckData[i] = Number((runningSum += val).toFixed(1));
+    } else {
+      deckData[i] = val;
+    }
+  }
+
+  // Assign a related color dynamically based on group category
+  const color = getGroupedDeckColor(
+    deckInfo.groupIndex,
+    deckInfo.subIndex,
+    deckInfo.totalInGroup,
+  );
+
+  const datasetParams = isCumulative
+    ? {
+        type: "line",
+        fill: true,
+        stepped: true,
+        tension: 0,
+        pointRadius: 0,
+        pointHoverRadius: 4,
+        borderWidth: 0,
+      }
+    : {
+        type: "bar",
+        borderRadius: radius,
+        barPercentage: isDense ? 1.0 : 0.9,
+        categoryPercentage: isDense ? 1.0 : 0.8,
+      };
+
+  const resolvedBorderColor = isCumulative
+    ? color.replace(/[\d.]+\)$/, "1)")
+    : "transparent";
+
+  return {
+    dataset: {
+      label: deckName,
+      hidden: isLabelHidden(deckName),
+      data: deckData,
+      backgroundColor: color,
+      borderColor: resolvedBorderColor,
+      hoverBackgroundColor: color,
+      hoverBorderColor: resolvedBorderColor,
+      stack: "reviews",
+      ...datasetParams,
+    },
+    color,
+  };
+}
+
+function prepareByDeckChartData(data, showTime, isCumulative, legend) {
+  const labels = data.dates;
+  const isDense = labels.length > 100;
+  const radius = isDense ? 0 : 4;
+  // Bolt: Use pre-allocated array and single loop instead of chained maps
+  const totalTimes = new Array(data.global.length);
+  const datasets = [];
+  let runSum = isCumulative
+    ? data.preSliceGlobalTime
+      ? Number((data.preSliceGlobalTime / 3600).toFixed(1))
+      : 0
+    : 0;
+
+  for (let i = 0; i < data.global.length; i++) {
+    const g = data.global[i];
+    const val = isCumulative
+      ? Number(((g.time || 0) / 3600).toFixed(1))
+      : Math.round((g.time || 0) / 60);
+
+    if (isCumulative) {
+      totalTimes[i] = Number((runSum += val).toFixed(1));
+    } else {
+      totalTimes[i] = val;
+    }
+  }
+
+  let datasetIndex = 0;
+  const legendSpans = [];
+
+  const groupedDecks = groupAndSortDecks(data.allTimeByDeck, showTime);
+
+  for (const deckInfo of groupedDecks) {
+    const built = buildDeckDataset(
+      deckInfo,
+      data,
+      showTime,
+      isCumulative,
+      radius,
+      isDense,
+    );
+    if (!built) continue;
+
+    const { dataset, color } = built;
+    datasets.push(dataset);
+    legendSpans.push(
+      buildByDeckLegendSpan(deckInfo.deckName, color, datasetIndex),
+    );
+
+    datasetIndex++;
+  }
+
+  if (legend) {
+    legend.textContent = "";
+    for (const span of legendSpans) {
+      legend.appendChild(span);
+    }
+    legend.style.display = "flex";
+    // Ensure wrap for many decks
+    legend.style.flexWrap = "wrap";
+    legend.style.rowGap = "8px";
+  }
+
+  return { labels, datasets, totalTimes };
+}
+
 export function renderReviewsChart(
   data,
   showTime = false,
@@ -313,14 +734,7 @@ export function renderReviewsChart(
   }
 
   // Validate data presence
-  let hasData = false;
-  if (byDeck) {
-    hasData = data && data.dates && data.dates.length > 0;
-  } else {
-    hasData = Array.isArray(data) && data.length > 0;
-  }
-
-  if (!hasData) {
+  if (!hasReviewChartData(data, byDeck)) {
     const empty = document.getElementById("runningAmountEmpty");
     if (empty) {
       empty.style.display = "block";
@@ -336,342 +750,9 @@ export function renderReviewsChart(
 
   const ctx = canvas.getContext("2d");
 
-  let labels = [];
-  let datasets = [];
-  let totalTimes = [];
-  let isDense = false;
-
-  if (byDeck) {
-    labels = data.dates;
-    isDense = labels.length > 100;
-    const radius = isDense ? 0 : 4;
-    // Bolt: Use pre-allocated array and single loop instead of chained maps
-    totalTimes = new Array(data.global.length);
-    let runSum = isCumulative
-      ? data.preSliceGlobalTime
-        ? Number((data.preSliceGlobalTime / 3600).toFixed(1))
-        : 0
-      : 0;
-
-    for (let i = 0; i < data.global.length; i++) {
-      const g = data.global[i];
-      const val = isCumulative
-        ? Number(((g.time || 0) / 3600).toFixed(1))
-        : Math.round((g.time || 0) / 60);
-
-      if (isCumulative) {
-        totalTimes[i] = Number((runSum += val).toFixed(1));
-      } else {
-        totalTimes[i] = val;
-      }
-    }
-
-    let datasetIndex = 0;
-    const legendSpans = [];
-
-    const groupedDecks = groupAndSortDecks(data.allTimeByDeck, showTime);
-
-    for (const deckInfo of groupedDecks) {
-      const deckName = deckInfo.deckName;
-      // Fetch padded slice data
-      const deckEntries = data.byDeck[deckName];
-      if (!deckEntries) continue;
-
-      let preSum = 0;
-      const deckPreSums =
-        data.preSliceSumsByDeck && data.preSliceSumsByDeck[deckName]
-          ? data.preSliceSumsByDeck[deckName]
-          : { count: 0, time: 0 };
-
-      // Bolt: Use pre-allocated array and single loop instead of chained maps
-      const deckData = new Array(deckEntries.length);
-      if (showTime) {
-        preSum = isCumulative
-          ? Number((deckPreSums.time / 3600).toFixed(1))
-          : Math.round(deckPreSums.time / 60);
-      } else {
-        preSum = deckPreSums.count;
-      }
-
-      let runningSum = isCumulative ? preSum : 0;
-
-      for (let i = 0; i < deckEntries.length; i++) {
-        const e = deckEntries[i];
-        let val;
-        if (showTime) {
-          val = isCumulative
-            ? Number(((e.time || 0) / 3600).toFixed(1))
-            : Math.round((e.time || 0) / 60);
-        } else {
-          val = e.count || 0;
-        }
-
-        if (isCumulative) {
-          deckData[i] = Number((runningSum += val).toFixed(1));
-        } else {
-          deckData[i] = val;
-        }
-      }
-
-      // Assign a related color dynamically based on group category
-      const color = getGroupedDeckColor(
-        deckInfo.groupIndex,
-        deckInfo.subIndex,
-        deckInfo.totalInGroup,
-      );
-
-      const datasetParams = isCumulative
-        ? {
-            type: "line",
-            fill: true,
-            stepped: true,
-            tension: 0,
-            pointRadius: 0,
-            pointHoverRadius: 4,
-            borderWidth: 0,
-          }
-        : {
-            type: "bar",
-            borderRadius: radius,
-            barPercentage: isDense ? 1.0 : 0.9,
-            categoryPercentage: isDense ? 1.0 : 0.8,
-          };
-
-      const resolvedBorderColor = isCumulative
-        ? color.replace(/[\d.]+\)$/, "1)")
-        : "transparent";
-
-      datasets.push({
-        label: deckName,
-        hidden: isLabelHidden(deckName),
-        data: deckData,
-        backgroundColor: color,
-        borderColor: resolvedBorderColor,
-        hoverBackgroundColor: color,
-        hoverBorderColor: resolvedBorderColor,
-        stack: "reviews",
-        ...datasetParams,
-      });
-
-      const span = document.createElement("span");
-      span.setAttribute("data-dataset-index", datasetIndex.toString());
-      const i = document.createElement("i");
-      i.className = "legend-color";
-      i.style.background = color;
-      span.appendChild(i);
-      span.appendChild(document.createTextNode(" " + deckName));
-      legendSpans.push(span);
-
-      datasetIndex++;
-    }
-
-    if (legend) {
-      legend.textContent = "";
-      for (const span of legendSpans) {
-        legend.appendChild(span);
-      }
-      legend.style.display = "flex";
-      // Ensure wrap for many decks
-      legend.style.flexWrap = "wrap";
-      legend.style.rowGap = "8px";
-    }
-  } else {
-    // Normal mature/young/etc
-    if (legend) {
-      legend.textContent = "";
-
-      const categories = [
-        { id: "0", name: "Mature", cls: "legend-color color-mature" },
-        { id: "1", name: "Young", cls: "legend-color color-young" },
-        { id: "2", name: "Relearn", cls: "legend-color color-relearn" },
-        { id: "3", name: "Learn", cls: "legend-color color-learn" },
-      ];
-
-      for (const cat of categories) {
-        const span = document.createElement("span");
-        span.setAttribute("data-dataset-index", cat.id);
-        const i = document.createElement("i");
-        i.className = cat.cls;
-        span.appendChild(i);
-        span.appendChild(document.createTextNode(" " + cat.name));
-        legend.appendChild(span);
-      }
-
-      legend.style.display = "flex";
-      legend.style.flexWrap = "nowrap"; // reset
-    }
-
-    // Bolt: Use pre-allocated array instead of .map() to reduce garbage collection pressure.
-    labels = new Array(data.length);
-    for (let i = 0, len = data.length; i < len; i++) {
-      labels[i] = data[i].date;
-    }
-    isDense = labels.length > 100;
-    const radius = isDense ? 0 : 4;
-    const preSumObj = data.preSliceSum || {
-      time: 0,
-      mature: 0,
-      young: 0,
-      learn: 0,
-      relearn: 0,
-      time_mature: 0,
-      time_young: 0,
-      time_learn: 0,
-      time_relearn: 0,
-    };
-    // Bolt: Replace multiple array maps with a single loop to reduce O(N) array allocations and GC pressure
-    totalTimes = new Array(data.length);
-    const matureData = new Array(data.length);
-    const youngData = new Array(data.length);
-    const learnData = new Array(data.length);
-    const relearnData = new Array(data.length);
-
-    let runSum = isCumulative ? Number((preSumObj.time / 3600).toFixed(1)) : 0;
-    let mSum = isCumulative
-      ? showTime
-        ? Number((preSumObj.time_mature / 3600).toFixed(1))
-        : preSumObj.mature
-      : 0;
-    let ySum = isCumulative
-      ? showTime
-        ? Number((preSumObj.time_young / 3600).toFixed(1))
-        : preSumObj.young
-      : 0;
-    let lSum = isCumulative
-      ? showTime
-        ? Number((preSumObj.time_learn / 3600).toFixed(1))
-        : preSumObj.learn
-      : 0;
-    let rSum = isCumulative
-      ? showTime
-        ? Number((preSumObj.time_relearn / 3600).toFixed(1))
-        : preSumObj.relearn
-      : 0;
-
-    for (let i = 0; i < data.length; i++) {
-      const entry = data[i];
-
-      let tTime = isCumulative
-        ? Number((entry.time / 3600).toFixed(1))
-        : Math.round(entry.time / 60);
-
-      let tMature = showTime
-        ? isCumulative
-          ? Number(((entry.time_mature || 0) / 3600).toFixed(1))
-          : Math.round((entry.time_mature || 0) / 60)
-        : entry.mature || 0;
-
-      let tYoung = showTime
-        ? isCumulative
-          ? Number(((entry.time_young || 0) / 3600).toFixed(1))
-          : Math.round((entry.time_young || 0) / 60)
-        : entry.young || 0;
-
-      let tLearn = showTime
-        ? isCumulative
-          ? Number(((entry.time_learn || 0) / 3600).toFixed(1))
-          : Math.round((entry.time_learn || 0) / 60)
-        : entry.learn || 0;
-
-      let tRelearn = showTime
-        ? isCumulative
-          ? Number(((entry.time_relearn || 0) / 3600).toFixed(1))
-          : Math.round((entry.time_relearn || 0) / 60)
-        : entry.relearn || 0;
-
-      if (isCumulative) {
-        runSum += tTime;
-        tTime = Number(runSum.toFixed(1));
-
-        mSum += tMature;
-        ySum += tYoung;
-        lSum += tLearn;
-        rSum += tRelearn;
-
-        tMature = Number(mSum.toFixed(1));
-        tYoung = Number(ySum.toFixed(1));
-        tLearn = Number(lSum.toFixed(1));
-        tRelearn = Number(rSum.toFixed(1));
-      }
-
-      totalTimes[i] = tTime;
-      matureData[i] = tMature;
-      youngData[i] = tYoung;
-      learnData[i] = tLearn;
-      relearnData[i] = tRelearn;
-    }
-
-    const baselineParams = isCumulative
-      ? {
-          type: "line",
-          fill: true,
-          stepped: true,
-          tension: 0,
-          pointRadius: 0,
-          pointHoverRadius: 4,
-          borderWidth: 0,
-        }
-      : {
-          type: "bar",
-          borderRadius: radius,
-          barPercentage: isDense ? 1.0 : 0.9,
-          categoryPercentage: isDense ? 1.0 : 0.8,
-          borderWidth: 0,
-        };
-
-    datasets = [
-      {
-        label: "Mature",
-        hidden: isLabelHidden("Mature"),
-        data: matureData,
-        backgroundColor: "rgba(72, 199, 142, 0.85)",
-        borderColor: isCumulative ? "rgba(72, 199, 142, 1)" : "transparent",
-        hoverBackgroundColor: "rgba(72, 199, 142, 0.85)",
-        hoverBorderColor: isCumulative
-          ? "rgba(72, 199, 142, 1)"
-          : "transparent",
-        stack: "reviews",
-        ...baselineParams,
-      },
-      {
-        label: "Young",
-        hidden: isLabelHidden("Young"),
-        data: youngData,
-        backgroundColor: "rgba(73, 168, 236, 0.85)",
-        borderColor: isCumulative ? "rgba(73, 168, 236, 1)" : "transparent",
-        hoverBackgroundColor: "rgba(73, 168, 236, 0.85)",
-        hoverBorderColor: isCumulative
-          ? "rgba(73, 168, 236, 1)"
-          : "transparent",
-        stack: "reviews",
-        ...baselineParams,
-      },
-      {
-        label: "Relearn",
-        hidden: isLabelHidden("Relearn"),
-        data: relearnData,
-        backgroundColor: "rgba(234, 67, 53, 0.85)",
-        borderColor: isCumulative ? "rgba(234, 67, 53, 1)" : "transparent",
-        hoverBackgroundColor: "rgba(234, 67, 53, 0.85)",
-        hoverBorderColor: isCumulative ? "rgba(234, 67, 53, 1)" : "transparent",
-        stack: "reviews",
-        ...baselineParams,
-      },
-      {
-        label: "Learn",
-        hidden: isLabelHidden("Learn"),
-        data: learnData,
-        backgroundColor: "rgba(240, 185, 11, 0.85)",
-        borderColor: isCumulative ? "rgba(240, 185, 11, 1)" : "transparent",
-        hoverBackgroundColor: "rgba(240, 185, 11, 0.85)",
-        hoverBorderColor: isCumulative
-          ? "rgba(240, 185, 11, 1)"
-          : "transparent",
-        stack: "reviews",
-        ...baselineParams,
-      },
-    ];
-  }
+  const { labels, datasets, totalTimes } = byDeck
+    ? prepareByDeckChartData(data, showTime, isCumulative, legend)
+    : prepareGlobalChartData(data, showTime, isCumulative, legend);
 
   try {
     reviewsChart = new Chart(ctx, {

@@ -242,6 +242,108 @@ async function runTests() {
   }
 
   console.log(
+    "\n📋 Test 6b: getReviewStatsData byDeck pre-slice sums and padded gaps",
+  );
+  try {
+    // Duration range "2d" keeps the last two global days, so the first two
+    // days are pre-slice. The Math deck has a day before the window (with
+    // count/time omitted to exercise the `|| 0` fallbacks) and a gap
+    // inside the window (to force a padded zeroed entry).
+    global.window.reviewStatsData = {
+      reviews: [
+        // 2023-01-01 omits `time` to exercise the pre-slice `|| 0` fallback
+        // on the global branch.
+        { date: "2023-01-01", count: 5 },
+        { date: "2023-01-02", count: 6, time: 60 },
+        { date: "2023-01-03", count: 7, time: 70 },
+        { date: "2023-01-04", count: 8, time: 80 },
+      ],
+      reviewsByDeck: {
+        Math: [
+          { date: "2023-01-01" },
+          { date: "2023-01-02", count: 6, time: 61 },
+          { date: "2023-01-04", count: 8, time: 81 },
+        ],
+      },
+    };
+
+    const res = getReviewStatsData("2d", true);
+    assert.deepStrictEqual(
+      res.dates,
+      ["2023-01-03", "2023-01-04"],
+      "Window should cover the last two global days",
+    );
+    // 2023-01-01 (count/time omitted) and 2023-01-02 both fall before the
+    // window; the omitted fields default to 0 via the `|| 0` fallbacks.
+    assert.strictEqual(
+      res.preSliceSumsByDeck.Math.count,
+      6,
+      "Pre-slice count sums the 2023-01-02 entry only",
+    );
+    assert.strictEqual(
+      res.preSliceSumsByDeck.Math.time,
+      61,
+      "Pre-slice time sums the 2023-01-02 entry only",
+    );
+    const math = res.byDeck.Math;
+    assert.strictEqual(math.length, 2, "Deck padded to the window length");
+    assert.strictEqual(
+      math[0].count,
+      0,
+      "In-window date missing from the deck gets a zeroed entry",
+    );
+    assert.strictEqual(
+      math[1].count,
+      8,
+      "Present in-window date keeps its count",
+    );
+
+    const globalRes = getReviewStatsData("2d", false);
+    assert.strictEqual(
+      globalRes.preSliceSum.time,
+      60,
+      "Global pre-slice time skips the entry missing `time`",
+    );
+
+    const defaultRes = getReviewStatsData();
+    assert.ok(
+      Array.isArray(defaultRes),
+      "No-arg call falls back to the default range and global branch",
+    );
+
+    // Falsy-payload fallbacks: no reviewStatsData at all, then a payload
+    // whose `reviews` is not an array and which lacks `reviewsByDeck`.
+    const savedStats = global.window.reviewStatsData;
+    delete global.window.reviewStatsData;
+    const emptyRes = getReviewStatsData("all");
+    assert.ok(
+      Array.isArray(emptyRes) && emptyRes.length === 0,
+      "Missing payload yields an empty global slice",
+    );
+    global.window.reviewStatsData = { reviews: "not-an-array" };
+    const noDeckRes = getReviewStatsData("all", true);
+    assert.strictEqual(
+      noDeckRes.dates.length,
+      0,
+      "Non-array global reviews means no target dates",
+    );
+    assert.deepStrictEqual(noDeckRes.byDeck, {});
+    assert.strictEqual(
+      noDeckRes.preSliceGlobalTime,
+      0,
+      "No target window leaves pre-slice time at zero",
+    );
+    global.window.reviewStatsData = savedStats;
+
+    passed++;
+  } catch (e) {
+    console.log(
+      `   ✗ getReviewStatsData byDeck pre-slice/padding: ${e.message}`,
+    );
+    failed++;
+  }
+
+  console.log(
     "\n📋 Test 7: renderReviewsChart empty state displays Empty UI Message",
   );
   try {

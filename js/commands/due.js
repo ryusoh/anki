@@ -136,9 +136,47 @@ export function renderFutureDueChart(
   /* c8 ignore next */
   if (empty) empty.style.display = "none";
 
-  // Compute the min/max day span for labels. For every existing caller data
-  // starts at day 0, so minDay is always 0 there (backward-compat guarantee);
-  // a calendar window starting in the future is the only case minDay > 0.
+  const { minDay, maxDay } = computeDueDaySpan(data, byDeck);
+
+  let spanMaxDay = maxDay;
+  if (rangeDays && spanMaxDay < rangeDays - 1) {
+    spanMaxDay = rangeDays - 1;
+  }
+
+  const numDays = spanMaxDay - minDay + 1;
+  const isCalendar = rangeSpec && rangeSpec.kind === "calendar";
+  const { labels, tooltipTitles } = buildDueLabels(minDay, numDays, isCalendar);
+
+  if (byDeck) {
+    return renderDueByDeck(
+      canvas,
+      labels,
+      data,
+      numDays,
+      minDay,
+      legend,
+      section,
+      tooltipTitles,
+    );
+  }
+  return renderGlobalDue(
+    canvas,
+    labels,
+    data,
+    numDays,
+    minDay,
+    legend,
+    section,
+    tooltipTitles,
+  );
+}
+
+/**
+ * Compute the min/max day span for labels. For every existing caller data
+ * starts at day 0, so minDay is always 0 there (backward-compat guarantee);
+ * a calendar window starting in the future is the only case minDay > 0.
+ */
+function computeDueDaySpan(data, byDeck) {
   let maxDay = 0;
   let minDay = Infinity;
   /* c8 ignore next 14 */
@@ -160,16 +198,15 @@ export function renderFutureDueChart(
     minDay = data.length > 0 ? data[0].day : 0;
   }
   if (minDay === Infinity) minDay = 0;
+  return { minDay, maxDay };
+}
 
-  if (rangeDays && maxDay < rangeDays - 1) {
-    maxDay = rangeDays - 1;
-  }
-
-  const numDays = maxDay - minDay + 1;
+/**
+ * Calendar mode labels the axis with real dates, but the hover tooltip
+ * keeps the relative-offset form (Today/Tomorrow/+Nd) duration mode uses.
+ */
+function buildDueLabels(minDay, numDays, isCalendar) {
   const labels = new Array(numDays);
-  const isCalendar = rangeSpec && rangeSpec.kind === "calendar";
-  // Calendar mode labels the axis with real dates, but the hover tooltip
-  // keeps the relative-offset form (Today/Tomorrow/+Nd) duration mode uses.
   const tooltipTitles = isCalendar ? new Array(numDays) : null;
   const base = new Date();
   const todayLocal = new Date(
@@ -203,111 +240,135 @@ export function renderFutureDueChart(
     }
   }
 
+  return { labels, tooltipTitles };
+}
+
+function renderDueByDeck(
+  canvas,
+  labels,
+  data,
+  numDays,
+  minDay,
+  legend,
+  section,
+  tooltipTitles,
+) {
   const datasets = [];
 
-  if (byDeck) {
-    // Dynamically import helpers so we don't duplicate logic
-    import("#js/commands/reviews.js").then((reviewsModule) => {
-      const { groupAndSortDecks, getGroupedDeckColor } = reviewsModule;
+  // Dynamically import helpers so we don't duplicate logic
+  import("#js/commands/reviews.js").then((reviewsModule) => {
+    const { groupAndSortDecks, getGroupedDeckColor } = reviewsModule;
 
-      const layout = groupAndSortDecks(
-        window.customStatsData.futureDueByDeck,
-        false,
-      );
+    const layout = groupAndSortDecks(
+      window.customStatsData.futureDueByDeck,
+      false,
+    );
 
-      let datasetIdx = 0;
-      const legendSpans = [];
+    let datasetIdx = 0;
+    const legendSpans = [];
 
-      for (const deckInfo of layout) {
-        const deckName = deckInfo.deckName;
-        const entries = data[deckName] || [];
+    for (const deckInfo of layout) {
+      const deckName = deckInfo.deckName;
+      const entries = data[deckName] || [];
 
-        const daySparseMap = {};
-        /* c8 ignore next 7 */
-        for (const e of entries) {
-          daySparseMap[e.day] = (e.mature || 0) + (e.young || 0);
-        }
-
-        const counts = new Array(numDays);
-        for (let i = 0; i < numDays; i++) {
-          counts[i] = daySparseMap[minDay + i] || 0;
-        }
-
-        const color = getGroupedDeckColor(
-          deckInfo.groupIndex,
-          deckInfo.subIndex,
-          deckInfo.totalInGroup,
-        );
-
-        /* c8 ignore next */
-        const radius = numDays > 100 ? 0 : 4;
-
-        datasets.push({
-          label: deckName,
-          hidden: isLabelHidden(deckName),
-          data: counts,
-          backgroundColor: color,
-          borderRadius: radius,
-          /* c8 ignore next 2 */
-          barPercentage: numDays > 100 ? 1.0 : 0.9,
-          categoryPercentage: numDays > 100 ? 1.0 : 0.8,
-          stack: "future",
-        });
-
-        const span = document.createElement("span");
-        span.setAttribute("data-dataset-index", datasetIdx.toString());
-        const i = document.createElement("i");
-        i.className = "legend-color";
-        i.style.background = color;
-        span.appendChild(i);
-        span.appendChild(document.createTextNode(" " + deckName));
-        legendSpans.push(span);
-
-        datasetIdx++;
-      }
-
+      const daySparseMap = {};
       /* c8 ignore next 7 */
-      if (legend) {
-        legend.textContent = "";
-        for (const span of legendSpans) {
-          legend.appendChild(span);
-        }
-        legend.style.display = "flex";
+      for (const e of entries) {
+        daySparseMap[e.day] = (e.mature || 0) + (e.young || 0);
       }
 
-      finishRenderDue(
-        canvas,
-        labels,
-        datasets,
-        legend,
-        section,
-        byDeck,
-        tooltipTitles,
+      const counts = new Array(numDays);
+      for (let i = 0; i < numDays; i++) {
+        counts[i] = daySparseMap[minDay + i] || 0;
+      }
+
+      const color = getGroupedDeckColor(
+        deckInfo.groupIndex,
+        deckInfo.subIndex,
+        deckInfo.totalInGroup,
       );
-    });
-    return { success: true }; // async render
-  } else {
-    // Global render (original logic)
-    // Extract padded arrays up to maxDay
-    const dayMapMature = {};
-    const dayMapYoung = {};
-    /* c8 ignore next 12 */
-    for (const e of data) {
-      dayMapMature[e.day] = e.mature || 0;
-      dayMapYoung[e.day] = e.young || 0;
+
+      /* c8 ignore next */
+      const radius = numDays > 100 ? 0 : 4;
+
+      datasets.push({
+        label: deckName,
+        hidden: isLabelHidden(deckName),
+        data: counts,
+        backgroundColor: color,
+        borderRadius: radius,
+        /* c8 ignore next 2 */
+        barPercentage: numDays > 100 ? 1.0 : 0.9,
+        categoryPercentage: numDays > 100 ? 1.0 : 0.8,
+        stack: "future",
+      });
+
+      const span = document.createElement("span");
+      span.setAttribute("data-dataset-index", datasetIdx.toString());
+      const i = document.createElement("i");
+      i.className = "legend-color";
+      i.style.background = color;
+      span.appendChild(i);
+      span.appendChild(document.createTextNode(" " + deckName));
+      legendSpans.push(span);
+
+      datasetIdx++;
     }
 
-    const matureDataset = new Array(numDays);
-    const youngDataset = new Array(numDays);
-    for (let i = 0; i < numDays; i++) {
-      matureDataset[i] = dayMapMature[minDay + i] || 0;
-      youngDataset[i] = dayMapYoung[minDay + i] || 0;
+    /* c8 ignore next 7 */
+    if (legend) {
+      legend.textContent = "";
+      for (const span of legendSpans) {
+        legend.appendChild(span);
+      }
+      legend.style.display = "flex";
     }
 
-    /* c8 ignore next */
-    const radius = numDays > 100 ? 0 : 4;
+    finishRenderDue(
+      canvas,
+      labels,
+      datasets,
+      legend,
+      section,
+      true,
+      tooltipTitles,
+    );
+  });
+  return { success: true }; // async render
+}
 
-    datasets.push({
+function renderGlobalDue(
+  canvas,
+  labels,
+  data,
+  numDays,
+  minDay,
+  legend,
+  section,
+  tooltipTitles,
+) {
+  // Global render (original logic)
+  // Extract padded arrays up to maxDay
+  const dayMapMature = {};
+  const dayMapYoung = {};
+  /* c8 ignore next 12 */
+  for (const e of data) {
+    dayMapMature[e.day] = e.mature || 0;
+    dayMapYoung[e.day] = e.young || 0;
+  }
+
+  const matureDataset = new Array(numDays);
+  const youngDataset = new Array(numDays);
+  for (let i = 0; i < numDays; i++) {
+    matureDataset[i] = dayMapMature[minDay + i] || 0;
+    youngDataset[i] = dayMapYoung[minDay + i] || 0;
+  }
+
+  /* c8 ignore next */
+  const radius = numDays > 100 ? 0 : 4;
+
+  const datasets = [
+    {
       label: "Mature",
       hidden: isLabelHidden("Mature"),
       data: matureDataset,
@@ -317,8 +378,8 @@ export function renderFutureDueChart(
       barPercentage: numDays > 100 ? 1.0 : 0.9,
       categoryPercentage: numDays > 100 ? 1.0 : 0.8,
       stack: "future",
-    });
-    datasets.push({
+    },
+    {
       label: "Young",
       hidden: isLabelHidden("Young"),
       data: youngDataset,
@@ -328,41 +389,41 @@ export function renderFutureDueChart(
       barPercentage: numDays > 100 ? 1.0 : 0.9,
       categoryPercentage: numDays > 100 ? 1.0 : 0.8,
       stack: "future",
-    });
+    },
+  ];
 
-    /* c8 ignore next 17 */
-    if (legend) {
-      legend.textContent = "";
+  /* c8 ignore next 17 */
+  if (legend) {
+    legend.textContent = "";
 
-      const spanMature = document.createElement("span");
-      spanMature.setAttribute("data-dataset-index", "0");
-      const iMature = document.createElement("i");
-      iMature.className = "legend-color color-mature";
-      spanMature.appendChild(iMature);
-      spanMature.appendChild(document.createTextNode(" Mature"));
-      legend.appendChild(spanMature);
+    const spanMature = document.createElement("span");
+    spanMature.setAttribute("data-dataset-index", "0");
+    const iMature = document.createElement("i");
+    iMature.className = "legend-color color-mature";
+    spanMature.appendChild(iMature);
+    spanMature.appendChild(document.createTextNode(" Mature"));
+    legend.appendChild(spanMature);
 
-      const spanYoung = document.createElement("span");
-      spanYoung.setAttribute("data-dataset-index", "1");
-      const iYoung = document.createElement("i");
-      iYoung.className = "legend-color color-young";
-      spanYoung.appendChild(iYoung);
-      spanYoung.appendChild(document.createTextNode(" Young"));
-      legend.appendChild(spanYoung);
+    const spanYoung = document.createElement("span");
+    spanYoung.setAttribute("data-dataset-index", "1");
+    const iYoung = document.createElement("i");
+    iYoung.className = "legend-color color-young";
+    spanYoung.appendChild(iYoung);
+    spanYoung.appendChild(document.createTextNode(" Young"));
+    legend.appendChild(spanYoung);
 
-      legend.style.display = "flex";
-    }
-
-    return finishRenderDue(
-      canvas,
-      labels,
-      datasets,
-      legend,
-      section,
-      byDeck,
-      tooltipTitles,
-    );
+    legend.style.display = "flex";
   }
+
+  return finishRenderDue(
+    canvas,
+    labels,
+    datasets,
+    legend,
+    section,
+    false,
+    tooltipTitles,
+  );
 }
 
 function finishRenderDue(

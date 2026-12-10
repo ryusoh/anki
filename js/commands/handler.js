@@ -152,6 +152,85 @@ function handleTimeRangeShortcut(normalized, appendLine) {
   }
 }
 
+// Plot shortcuts mapping
+const PLOT_SHORTCUTS = {
+  pd: { chart: "due", deck: false },
+  pr: { chart: "reviews", time: false, deck: false, cum: false },
+  prd: { chart: "reviews", time: false, deck: true, cum: false },
+  prt: { chart: "reviews", time: true, deck: false, cum: false },
+  prtd: { chart: "reviews", time: true, deck: true, cum: false },
+  prc: { chart: "reviews", time: false, deck: false, cum: true },
+  prdc: { chart: "reviews", time: false, deck: true, cum: true },
+  prtc: { chart: "reviews", time: true, deck: false, cum: true },
+  prtdc: { chart: "reviews", time: true, deck: true, cum: true },
+  prdtc: { chart: "reviews", time: true, deck: true, cum: true },
+};
+
+// Switch shortcuts
+const SWITCH_SHORTCUTS = {
+  d: { chart: "due", deck: false },
+  dd: { chart: "due", deck: true },
+  r: { chart: "reviews", time: false, deck: false, cum: false },
+  rd: { chart: "reviews", time: false, deck: true, cum: false },
+  rc: { chart: "reviews", time: false, deck: false, cum: true },
+  rdc: { chart: "reviews", time: false, deck: true, cum: true },
+  rtc: { chart: "reviews", time: true, deck: false, cum: true },
+  rtdc: { chart: "reviews", time: true, deck: true, cum: true },
+  rdtc: { chart: "reviews", time: true, deck: true, cum: true },
+  rtd: { chart: "reviews", time: true, deck: true, cum: false },
+};
+
+function applyPlotShortcut(normalized, appendLine) {
+  const s = PLOT_SHORTCUTS[normalized];
+  if (!s) return null;
+  if (s.chart === "due") {
+    return updateChartState("due", false, s.deck, false, appendLine);
+  }
+  let cmd = "plot-reviews";
+  if (s.time) cmd += "-time";
+  if (s.deck) cmd += "-deck";
+  if (s.cum) cmd += "-cumulative";
+  const res = updateChartState("reviews", s.time, s.deck, s.cum, appendLine);
+  res.command = cmd; // override command name for tests
+  return res;
+}
+
+function applySwitchShortcut(normalized, appendLine) {
+  const s = SWITCH_SHORTCUTS[normalized];
+  if (!s) return null;
+  if (s.chart === "due") {
+    return updateChartState("due", false, s.deck, false, appendLine);
+  }
+  return updateChartState("reviews", s.time, s.deck, s.cum, appendLine);
+}
+
+function currentReviewsFlags() {
+  return {
+    isCumulative: currentChart.endsWith("-cumulative"),
+    isTime: currentChart.includes("time"),
+    isDeck: currentChart.includes("deck"),
+  };
+}
+
+function handleDeckToggle(appendLine) {
+  if (currentChart && currentChart.startsWith("reviews")) {
+    const flags = currentReviewsFlags();
+    flags.isDeck = !flags.isDeck;
+    return updateChartState(
+      "reviews",
+      flags.isTime,
+      flags.isDeck,
+      flags.isCumulative,
+      appendLine,
+    );
+  } else if (currentChart === "due") {
+    return updateChartState("due", false, true, false, appendLine);
+  } else if (currentChart === "due-deck") {
+    return updateChartState("due", false, false, false, appendLine);
+  }
+  return updateChartState("reviews", false, true, false, appendLine);
+}
+
 function handleAbbreviations(normalized, appendLine) {
   if (normalized === "h" || normalized === "?") {
     showHelp(appendLine);
@@ -191,118 +270,45 @@ function handleAbbreviations(normalized, appendLine) {
     return { handled: true, command: "plot" };
   }
 
-  // Plot shortcuts mapping
-  const plotShortcuts = {
-    pd: { chart: "due", deck: false },
-    pr: { chart: "reviews", time: false, deck: false, cum: false },
-    prd: { chart: "reviews", time: false, deck: true, cum: false },
-    prt: { chart: "reviews", time: true, deck: false, cum: false },
-    prtd: { chart: "reviews", time: true, deck: true, cum: false },
-    prc: { chart: "reviews", time: false, deck: false, cum: true },
-    prdc: { chart: "reviews", time: false, deck: true, cum: true },
-    prtc: { chart: "reviews", time: true, deck: false, cum: true },
-    prtdc: { chart: "reviews", time: true, deck: true, cum: true },
-    prdtc: { chart: "reviews", time: true, deck: true, cum: true },
-  };
+  const plotRes = applyPlotShortcut(normalized, appendLine);
+  if (plotRes) return plotRes;
 
-  if (plotShortcuts[normalized]) {
-    const s = plotShortcuts[normalized];
-    if (s.chart === "due") {
-      return updateChartState("due", false, s.deck, false, appendLine);
-    } else {
-      let cmd = "plot-reviews";
-      if (s.time) cmd += "-time";
-      if (s.deck) cmd += "-deck";
-      if (s.cum) cmd += "-cumulative";
-      const res = updateChartState(
-        "reviews",
-        s.time,
-        s.deck,
-        s.cum,
-        appendLine,
-      );
-      res.command = cmd; // override command name for tests
-      return res;
-    }
-  }
-
-  // Switch shortcuts
-  const switchShortcuts = {
-    d: { chart: "due", deck: false },
-    dd: { chart: "due", deck: true },
-    r: { chart: "reviews", time: false, deck: false, cum: false },
-    rd: { chart: "reviews", time: false, deck: true, cum: false },
-    rc: { chart: "reviews", time: false, deck: false, cum: true },
-    rdc: { chart: "reviews", time: false, deck: true, cum: true },
-    rtc: { chart: "reviews", time: true, deck: false, cum: true },
-    rtdc: { chart: "reviews", time: true, deck: true, cum: true },
-    rdtc: { chart: "reviews", time: true, deck: true, cum: true },
-    rtd: { chart: "reviews", time: true, deck: true, cum: false },
-  };
-
-  if (switchShortcuts[normalized]) {
-    const s = switchShortcuts[normalized];
-    if (s.chart === "due") {
-      return updateChartState("due", false, s.deck, false, appendLine);
-    } else {
-      return updateChartState("reviews", s.time, s.deck, s.cum, appendLine);
-    }
-  }
+  const switchRes = applySwitchShortcut(normalized, appendLine);
+  if (switchRes) return switchRes;
 
   // Toggles
   if (normalized === "c" || normalized === "cumulative") {
     if (currentChart && currentChart.startsWith("reviews")) {
-      const isCumulative = !currentChart.endsWith("-cumulative");
-      const isTime = currentChart.includes("time");
-      const isDeck = currentChart.includes("deck");
+      const flags = currentReviewsFlags();
+      flags.isCumulative = !flags.isCumulative;
       return updateChartState(
         "reviews",
-        isTime,
-        isDeck,
-        isCumulative,
+        flags.isTime,
+        flags.isDeck,
+        flags.isCumulative,
         appendLine,
       );
-    } else {
-      return updateChartState("reviews", false, false, true, appendLine);
     }
+    return updateChartState("reviews", false, false, true, appendLine);
   }
 
   if (normalized === "rt" || normalized === "t" || normalized === "time") {
     if (currentChart && currentChart.startsWith("reviews")) {
-      const isCumulative = currentChart.endsWith("-cumulative");
-      const isTime = !currentChart.includes("time");
-      const isDeck = currentChart.includes("deck");
+      const flags = currentReviewsFlags();
+      flags.isTime = !flags.isTime;
       return updateChartState(
         "reviews",
-        isTime,
-        isDeck,
-        isCumulative,
+        flags.isTime,
+        flags.isDeck,
+        flags.isCumulative,
         appendLine,
       );
-    } else {
-      return updateChartState("reviews", true, false, false, appendLine);
     }
+    return updateChartState("reviews", true, false, false, appendLine);
   }
 
   if (normalized === "deck" || normalized === "dk") {
-    if (currentChart && currentChart.startsWith("reviews")) {
-      const isCumulative = currentChart.endsWith("-cumulative");
-      const isTime = currentChart.includes("time");
-      const isDeck = !currentChart.includes("deck");
-      return updateChartState(
-        "reviews",
-        isTime,
-        isDeck,
-        isCumulative,
-        appendLine,
-      );
-    } else if (currentChart === "due") {
-      return updateChartState("due", false, true, false, appendLine);
-    } else if (currentChart === "due-deck") {
-      return updateChartState("due", false, false, false, appendLine);
-    } else {
-      return updateChartState("reviews", false, true, false, appendLine);
-    }
+    return handleDeckToggle(appendLine);
   }
 
   return null;
@@ -456,204 +462,139 @@ function handlePlotCommand(normalized, activeTimeRange, appendLine) {
   return null;
 }
 
+// `<chart> [modifier...] [range]` commands, tried in order. `flags` are the
+// [isTime, isDeck, isCumulative] arguments to updateChartState; a spec whose
+// guard matches nothing is skipped so a later spec (or the `show` handler)
+// can take it.
+const RANGE_COMMAND_SPECS = [
+  {
+    re: /^due\s+deck(?:\s+(.+))?$/,
+    rangeGroup: 1,
+    name: "due-deck",
+    chart: "due",
+    flags: [false, true, false],
+  },
+  {
+    re: /^(due|future)(?:\s+(.+))?$/,
+    rangeGroup: 2,
+    name: "due",
+    chart: "due",
+    flags: [false, false, false],
+    skipIfIncludes: ["deck"],
+  },
+  {
+    re: /^reviews\s+(time\s+deck|deck\s+time)\s+cumulative(?:\s+(.+))?$/,
+    rangeGroup: 2,
+    name: "reviews-time-deck-cumulative",
+    chart: "reviews",
+    flags: [true, true, true],
+  },
+  {
+    re: /^reviews\s+time\s+cumulative(?:\s+(.+))?$/,
+    rangeGroup: 1,
+    name: "reviews-time-cumulative",
+    chart: "reviews",
+    flags: [true, false, true],
+    skipIfIncludes: ["deck"],
+  },
+  {
+    re: /^reviews\s+deck\s+cumulative(?:\s+(.+))?$/,
+    rangeGroup: 1,
+    name: "reviews-deck-cumulative",
+    chart: "reviews",
+    flags: [false, true, true],
+    skipIfIncludes: ["time"],
+  },
+  {
+    re: /^reviews\s+cumulative(?:\s+(.+))?$/,
+    rangeGroup: 1,
+    name: "reviews-cumulative",
+    chart: "reviews",
+    flags: [false, false, true],
+    skipIfIncludes: ["time", "deck"],
+    skipIfStartsWith: ["show"],
+  },
+  {
+    re: /^reviews\s+(time\s+deck|deck\s+time)(?:\s+(.+))?$/,
+    rangeGroup: 2,
+    name: "reviews-time-deck",
+    chart: "reviews",
+    flags: [true, true, false],
+    skipIfIncludes: ["cumulative"],
+  },
+  {
+    re: /^reviews\s+time(?:\s+(.+))?$/,
+    rangeGroup: 1,
+    name: "reviews-time",
+    chart: "reviews",
+    flags: [true, false, false],
+    skipIfIncludes: ["deck", "cumulative"],
+  },
+  {
+    re: /^reviews\s+deck(?:\s+(.+))?$/,
+    rangeGroup: 1,
+    name: "reviews-deck",
+    chart: "reviews",
+    flags: [false, true, false],
+    skipIfIncludes: ["time", "cumulative"],
+  },
+  {
+    re: /^reviews(?:\s+(.+))?$/,
+    rangeGroup: 1,
+    name: "reviews",
+    chart: "reviews",
+    flags: [false, false, false],
+    skipIfIncludes: ["time", "deck", "cumulative"],
+    skipIfStartsWith: ["show"],
+  },
+  {
+    re: /^retention(?:\s+(.+))?$/,
+    rangeGroup: 1,
+    name: "retention",
+    chart: "retention",
+    flags: [false, false, false],
+    skipIfStartsWith: ["show"],
+  },
+];
+
+function handleRangeSpec(spec, normalized, activeTimeRange, appendLine) {
+  const m = normalized.match(spec.re);
+  if (!m) return null;
+  if (
+    spec.skipIfIncludes &&
+    spec.skipIfIncludes.some((word) => normalized.includes(word))
+  ) {
+    return null;
+  }
+  if (
+    spec.skipIfStartsWith &&
+    spec.skipIfStartsWith.some((word) => normalized.startsWith(word))
+  ) {
+    return null;
+  }
+  const range = m[spec.rangeGroup] || activeTimeRange;
+  if (isValidRange(range)) {
+    return updateChartState(
+      spec.chart,
+      spec.flags[0],
+      spec.flags[1],
+      spec.flags[2],
+      appendLine,
+      range,
+    );
+  }
+  if (m[spec.rangeGroup]) {
+    appendLine(`Unknown range: ${m[spec.rangeGroup]}`, "warn");
+    appendLine(RANGE_HELP, "muted");
+    return { handled: true, command: spec.name, error: "invalid range" };
+  }
+  return null;
+}
+
 function handleRegexCommands(normalized, activeTimeRange, appendLine) {
-  // due deck [range]
-  const dueDeckMatch = normalized.match(/^due\s+deck(?:\s+(.+))?$/);
-  if (dueDeckMatch) {
-    const range = dueDeckMatch[1] || activeTimeRange;
-    if (isValidRange(range)) {
-      return updateChartState("due", false, true, false, appendLine, range);
-    } else if (dueDeckMatch[1]) {
-      appendLine(`Unknown range: ${dueDeckMatch[1]}`, "warn");
-      appendLine(RANGE_HELP, "muted");
-      return { handled: true, command: "due-deck", error: "invalid range" };
-    }
-  }
-
-  // due [range]
-  const dueMatch = normalized.match(/^(due|future)(?:\s+(.+))?$/);
-  if (dueMatch && !normalized.includes("deck")) {
-    const range = dueMatch[2] || activeTimeRange;
-    if (isValidRange(range)) {
-      return updateChartState("due", false, false, false, appendLine, range);
-    } else if (dueMatch[2]) {
-      appendLine(`Unknown range: ${dueMatch[2]}`, "warn");
-      appendLine(RANGE_HELP, "muted");
-      return { handled: true, command: "due", error: "invalid range" };
-    }
-  }
-
-  // reviews time deck cumulative [range]
-  const rtdcMatch = normalized.match(
-    /^reviews\s+(time\s+deck|deck\s+time)\s+cumulative(?:\s+(.+))?$/,
-  );
-  if (rtdcMatch) {
-    const range = rtdcMatch[2] || activeTimeRange;
-    if (isValidRange(range)) {
-      return updateChartState("reviews", true, true, true, appendLine, range);
-    } else if (rtdcMatch[2]) {
-      appendLine(`Unknown range: ${rtdcMatch[2]}`, "warn");
-      appendLine(RANGE_HELP, "muted");
-      return {
-        handled: true,
-        command: "reviews-time-deck-cumulative",
-        error: "invalid range",
-      };
-    }
-  }
-
-  // reviews time cumulative [range]
-  const rtcMatch = normalized.match(
-    /^reviews\s+time\s+cumulative(?:\s+(.+))?$/,
-  );
-  if (rtcMatch && !normalized.includes("deck")) {
-    const range = rtcMatch[1] || activeTimeRange;
-    if (isValidRange(range)) {
-      return updateChartState("reviews", true, false, true, appendLine, range);
-    } else if (rtcMatch[1]) {
-      appendLine(`Unknown range: ${rtcMatch[1]}`, "warn");
-      appendLine(RANGE_HELP, "muted");
-      return {
-        handled: true,
-        command: "reviews-time-cumulative",
-        error: "invalid range",
-      };
-    }
-  }
-
-  // reviews deck cumulative [range]
-  const rdcMatch = normalized.match(
-    /^reviews\s+deck\s+cumulative(?:\s+(.+))?$/,
-  );
-  if (rdcMatch && !normalized.includes("time")) {
-    const range = rdcMatch[1] || activeTimeRange;
-    if (isValidRange(range)) {
-      return updateChartState("reviews", false, true, true, appendLine, range);
-    } else if (rdcMatch[1]) {
-      appendLine(`Unknown range: ${rdcMatch[1]}`, "warn");
-      appendLine(RANGE_HELP, "muted");
-      return {
-        handled: true,
-        command: "reviews-deck-cumulative",
-        error: "invalid range",
-      };
-    }
-  }
-
-  // reviews cumulative [range]
-  const rcMatch = normalized.match(/^reviews\s+cumulative(?:\s+(.+))?$/);
-  if (rcMatch && !normalized.includes("time") && !normalized.includes("deck")) {
-    const range = rcMatch[1] || activeTimeRange;
-    if (isValidRange(range)) {
-      return updateChartState("reviews", false, false, true, appendLine, range);
-    } else if (rcMatch[1]) {
-      appendLine(`Unknown range: ${rcMatch[1]}`, "warn");
-      appendLine(RANGE_HELP, "muted");
-      return {
-        handled: true,
-        command: "reviews-cumulative",
-        error: "invalid range",
-      };
-    }
-  }
-
-  // reviews time deck [range]
-  const rtdMatch = normalized.match(
-    /^reviews\s+(time\s+deck|deck\s+time)(?:\s+(.+))?$/,
-  );
-  if (rtdMatch && !normalized.includes("cumulative")) {
-    const range = rtdMatch[2] || activeTimeRange;
-    if (isValidRange(range)) {
-      return updateChartState("reviews", true, true, false, appendLine, range);
-    } else if (rtdMatch[2]) {
-      appendLine(`Unknown range: ${rtdMatch[2]}`, "warn");
-      appendLine(RANGE_HELP, "muted");
-      return {
-        handled: true,
-        command: "reviews-time-deck",
-        error: "invalid range",
-      };
-    }
-  }
-
-  // reviews time [range]
-  const rtMatch = normalized.match(/^reviews\s+time(?:\s+(.+))?$/);
-  if (
-    rtMatch &&
-    !normalized.includes("deck") &&
-    !normalized.includes("cumulative")
-  ) {
-    const range = rtMatch[1] || activeTimeRange;
-    if (isValidRange(range)) {
-      return updateChartState("reviews", true, false, false, appendLine, range);
-    } else if (rtMatch[1]) {
-      appendLine(`Unknown range: ${rtMatch[1]}`, "warn");
-      appendLine(RANGE_HELP, "muted");
-      return { handled: true, command: "reviews-time", error: "invalid range" };
-    }
-  }
-
-  // reviews deck [range]
-  const rdMatch = normalized.match(/^reviews\s+deck(?:\s+(.+))?$/);
-  if (
-    rdMatch &&
-    !normalized.includes("time") &&
-    !normalized.includes("cumulative")
-  ) {
-    const range = rdMatch[1] || activeTimeRange;
-    if (isValidRange(range)) {
-      return updateChartState("reviews", false, true, false, appendLine, range);
-    } else if (rdMatch[1]) {
-      appendLine(`Unknown range: ${rdMatch[1]}`, "warn");
-      appendLine(RANGE_HELP, "muted");
-      return { handled: true, command: "reviews-deck", error: "invalid range" };
-    }
-  }
-
-  // reviews [range]
-  const rMatch = normalized.match(/^reviews(?:\s+(.+))?$/);
-  if (
-    rMatch &&
-    !normalized.includes("time") &&
-    !normalized.includes("deck") &&
-    !normalized.includes("cumulative") &&
-    !normalized.startsWith("show")
-  ) {
-    const range = rMatch[1] || activeTimeRange;
-    if (isValidRange(range)) {
-      return updateChartState(
-        "reviews",
-        false,
-        false,
-        false,
-        appendLine,
-        range,
-      );
-    } else if (rMatch[1]) {
-      appendLine(`Unknown range: ${rMatch[1]}`, "warn");
-      appendLine(RANGE_HELP, "muted");
-      return { handled: true, command: "reviews", error: "invalid range" };
-    }
-  }
-
-  // retention [range]
-  const retMatch = normalized.match(/^retention(?:\s+(.+))?$/);
-  if (retMatch && !normalized.startsWith("show")) {
-    const range = retMatch[1] || activeTimeRange;
-    if (isValidRange(range)) {
-      return updateChartState(
-        "retention",
-        false,
-        false,
-        false,
-        appendLine,
-        range,
-      );
-    } else if (retMatch[1]) {
-      appendLine(`Unknown range: ${retMatch[1]}`, "warn");
-      appendLine(RANGE_HELP, "muted");
-      return { handled: true, command: "retention", error: "invalid range" };
-    }
+  for (const spec of RANGE_COMMAND_SPECS) {
+    const res = handleRangeSpec(spec, normalized, activeTimeRange, appendLine);
+    if (res) return res;
   }
 
   // show due [range] / show reviews [range]

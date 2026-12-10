@@ -448,6 +448,112 @@ function createLabel(id, parent, beforeEl) {
   return el;
 }
 
+function computeDegree1(activeSet) {
+  const degree1 = new Set();
+  for (const id of activeSet) {
+    const neighbors = adjacency.get(id);
+    if (neighbors) {
+      for (let j = 0; j < neighbors.length; j++) {
+        const targetId = neighbors[j].target;
+        if (!activeSet.has(targetId)) degree1.add(targetId);
+      }
+    }
+  }
+  return degree1;
+}
+
+function writeHiNode(id, idx, colorScale, sizeScale, alpha) {
+  const p = nodeMap.get(id);
+  const c = nodeColorMap.get(id) || fallbackColor;
+  if (!p) return idx;
+
+  hiPos[idx * 3] = p.x;
+  hiPos[idx * 3 + 1] = p.y;
+  hiPos[idx * 3 + 2] = p.z;
+  hiCol[idx * 3] = c.r * colorScale;
+  hiCol[idx * 3 + 1] = c.g * colorScale;
+  hiCol[idx * 3 + 2] = c.b * colorScale;
+  hiSiz[idx] = p.size * sizeScale;
+  hiAlp[idx] = alpha;
+  return idx + 1;
+}
+
+function fillHighlightNodes(activeSet, degree1) {
+  let hiIdx = 0;
+
+  for (const id of activeSet) {
+    if (hiIdx >= MAX_HI) break;
+    // Primary highlights: full color, size proportional to PageRank
+    hiIdx = writeHiNode(id, hiIdx, 1, 65, 1.0);
+  }
+
+  for (const id of degree1) {
+    if (hiIdx >= MAX_HI) break;
+    // Sub-highlights also proportional
+    hiIdx = writeHiNode(id, hiIdx, 0.7, 25, 0.4);
+  }
+
+  // Zero out rest to hide them
+  for (let i = hiIdx; i < MAX_HI; i++) {
+    hiSiz[i] = 0;
+    hiAlp[i] = 0;
+  }
+  return hiIdx;
+}
+
+function writeHiEdge(sId, l, activeSet, degree1, idx) {
+  const s = nodeMap.get(sId),
+    t = nodeMap.get(l.target);
+  if (!s || !t) return idx;
+  const c = deckColorCache.get(nodeDeckMap.get(sId)) || fallbackColor;
+  const isHigh = activeSet.has(l.target) || degree1.has(l.target);
+  const o = idx * 6;
+  hiEdgePos[o] = s.x;
+  hiEdgePos[o + 1] = s.y;
+  hiEdgePos[o + 2] = s.z;
+  hiEdgePos[o + 3] = t.x;
+  hiEdgePos[o + 4] = t.y;
+  hiEdgePos[o + 5] = t.z;
+
+  let r, g, b, a;
+  if (isHigh) {
+    // Vivid internal links
+    r = c.r;
+    g = c.g;
+    b = c.b;
+    a = 0.2;
+  } else {
+    // Neutral grey outgoing links
+    r = 0.4;
+    g = 0.4;
+    b = 0.45;
+    a = 0.2;
+  }
+
+  hiEdgeCol[o] = r;
+  hiEdgeCol[o + 1] = g;
+  hiEdgeCol[o + 2] = b;
+  hiEdgeCol[o + 3] = r;
+  hiEdgeCol[o + 4] = g;
+  hiEdgeCol[o + 5] = b;
+  hiEdgeAlp[idx * 2] = a;
+  hiEdgeAlp[idx * 2 + 1] = a;
+  return idx + 1;
+}
+
+function writeHighlightEdges(activeSet, degree1) {
+  let hiEIdx = 0;
+  for (const sId of activeSet) {
+    if (hiEIdx >= MAX_HI) break;
+    const edges = adjacency.get(sId) || [];
+    for (let i = 0; i < edges.length; i++) {
+      if (hiEIdx >= MAX_HI) break;
+      hiEIdx = writeHiEdge(sId, edges[i], activeSet, degree1, hiEIdx);
+    }
+  }
+  return hiEIdx;
+}
+
 function updateTimeline() {
   if (!historyData) return;
   const val = parseInt(slider.value);
@@ -466,17 +572,7 @@ function updateTimeline() {
   for (let i = 0, len = rawActive.length; i < len; i++) {
     activeSet.add(String(rawActive[i]).trim());
   }
-  const degree1 = new Set();
-
-  for (const id of activeSet) {
-    const neighbors = adjacency.get(id);
-    if (neighbors) {
-      for (let j = 0; j < neighbors.length; j++) {
-        const targetId = neighbors[j].target;
-        if (!activeSet.has(targetId)) degree1.add(targetId);
-      }
-    }
-  }
+  const degree1 = computeDegree1(activeSet);
 
   const dateTop =
     document.getElementById("date-top") ||
@@ -490,48 +586,7 @@ function updateTimeline() {
   dateDisplay.style.display = "none"; // Hide original
 
   // Update Highlight Nodes (Now O(1) Lookups)
-  let hiIdx = 0;
-
-  for (const id of activeSet) {
-    if (hiIdx >= MAX_HI) break;
-    const p = nodeMap.get(id);
-    const c = nodeColorMap.get(id) || fallbackColor;
-    if (!p) continue;
-
-    hiPos[hiIdx * 3] = p.x;
-    hiPos[hiIdx * 3 + 1] = p.y;
-    hiPos[hiIdx * 3 + 2] = p.z;
-    hiCol[hiIdx * 3] = c.r;
-    hiCol[hiIdx * 3 + 1] = c.g;
-    hiCol[hiIdx * 3 + 2] = c.b;
-    hiSiz[hiIdx] = p.size * 65; // Proportional to PageRank
-    hiAlp[hiIdx] = 1.0;
-    hiIdx++;
-  }
-
-  for (const id of degree1) {
-    if (hiIdx >= MAX_HI) break;
-    const p = nodeMap.get(id);
-    const c = nodeColorMap.get(id) || fallbackColor;
-    if (!p) continue;
-
-    hiPos[hiIdx * 3] = p.x;
-    hiPos[hiIdx * 3 + 1] = p.y;
-    hiPos[hiIdx * 3 + 2] = p.z;
-    hiCol[hiIdx * 3] = c.r * 0.7;
-    hiCol[hiIdx * 3 + 1] = c.g * 0.7;
-    hiCol[hiIdx * 3 + 2] = c.b * 0.7;
-    hiSiz[hiIdx] = p.size * 25; // Sub-highlights also proportional
-    hiAlp[hiIdx] = 0.4;
-    hiIdx++;
-  }
-
-  // Zero out rest to hide them
-  for (let i = hiIdx; i < MAX_HI; i++) {
-    hiSiz[i] = 0;
-    hiAlp[i] = 0;
-  }
-
+  const hiIdx = fillHighlightNodes(activeSet, degree1);
   hiGeom.setDrawRange(0, hiIdx);
   hiGeom.attributes.position.needsUpdate = true;
   hiGeom.attributes.aColor.needsUpdate = true;
@@ -539,52 +594,7 @@ function updateTimeline() {
   hiGeom.attributes.aAlpha.needsUpdate = true;
 
   // Update Highlight Edges
-  let hiEIdx = 0;
-  for (const sId of activeSet) {
-    if (hiEIdx >= MAX_HI) break;
-    const edges = adjacency.get(sId) || [];
-    for (let i = 0; i < edges.length; i++) {
-      if (hiEIdx >= MAX_HI) break;
-      const l = edges[i];
-      const s = nodeMap.get(sId),
-        t = nodeMap.get(l.target);
-      if (!s || !t) continue;
-      const o = hiEIdx * 6;
-      hiEdgePos[o] = s.x;
-      hiEdgePos[o + 1] = s.y;
-      hiEdgePos[o + 2] = s.z;
-      hiEdgePos[o + 3] = t.x;
-      hiEdgePos[o + 4] = t.y;
-      hiEdgePos[o + 5] = t.z;
-      const c = deckColorCache.get(nodeDeckMap.get(sId)) || fallbackColor;
-      const isHigh = activeSet.has(l.target) || degree1.has(l.target);
-
-      let r, g, b, a;
-      if (isHigh) {
-        // Vivid internal links
-        r = c.r;
-        g = c.g;
-        b = c.b;
-        a = 0.2;
-      } else {
-        // Neutral grey outgoing links
-        r = 0.4;
-        g = 0.4;
-        b = 0.45;
-        a = 0.2;
-      }
-
-      hiEdgeCol[o] = r;
-      hiEdgeCol[o + 1] = g;
-      hiEdgeCol[o + 2] = b;
-      hiEdgeCol[o + 3] = r;
-      hiEdgeCol[o + 4] = g;
-      hiEdgeCol[o + 5] = b;
-      hiEdgeAlp[hiEIdx * 2] = a;
-      hiEdgeAlp[hiEIdx * 2 + 1] = a;
-      hiEIdx++;
-    }
-  }
+  const hiEIdx = writeHighlightEdges(activeSet, degree1);
   hiEdgeGeom.setDrawRange(0, hiEIdx * 2);
   hiEdgeGeom.attributes.position.needsUpdate = true;
   hiEdgeGeom.attributes.aColor.needsUpdate = true;
