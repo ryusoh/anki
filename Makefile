@@ -305,7 +305,7 @@ typecheck-addon:
 	@if [ -z "$(ADDON)" ]; then \
 		echo "Usage: make typecheck-addon ADDON=<addon_dir>"; \
 	else \
-		mypy "$(ADDON)"; \
+		$(PYTHON) -m mypy "$(ADDON)"; \
 	fi
 
 check-handler-regression:

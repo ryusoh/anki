@@ -12,6 +12,7 @@
 ## Repo-wide conventions & runbooks
 
 - [creating-an-addon.md](creating-an-addon.md) — anatomy of a self-contained addon + test pattern
+- [mathjax-rendering.md](mathjax-rendering.md) — Anki's reviewer vs editor MathJax engines, the disabled `textmacros` extension, and offline render reproduction
 - [gotchas.md](gotchas.md) — cross-cutting operational gotchas: worktree concurrency, precommit-fix commit behavior, slow network, make -n guard
 - [js-testing.md](js-testing.md) — which JS test suites actually run
 - [js-typing-strategy.md](js-typing-strategy.md) — `jsconfig.json`/`checkJs` strict-mode whitelist strategy

@@ -16,16 +16,31 @@ Pull the real stored bytes and classify before touching code.
    python3 tools/dump_field.py --contains '<some text from the card>'
    ```
 
+   `dump_field.py` reads the on-disk collection snapshot, so a just-added or
+   just-edited note can be missing. Fall back to the live app via AnkiConnect:
+   `guiCurrentCard` returns the open card's fields, but its `cardId` is **not**
+   a note id — map it with `cardsInfo` (`result[0].note`), then `notesInfo`.
+   `notesInfo` on a card id silently returns `[{}]`.
+
 2. **Classify: conversion bug or rendering bug.** In the dumped HTML, find the
    failing formula:
    - **Rendering bug** — the formula is _already wrapped_
      (`<anki-mathjax>…</anki-mathjax>` or `\(…\)` / `\[…\]`) but shows as red
-     "invalid text" in Anki. Almost always: the command is missing from Anki's
-     bundled MathJax (no `esint`, so `\oiint`, `\oiiint`, `\ointclockwise` fail
-     while amsMath's `\oint`, `\iint`, `\iiint` work). The house fix lives in
-     `CUSTOM_MACROS` + `_inject_macro_defs` in `auto_mathjax/__init__.py`
-     (precedents: `lambdabar` via `\unicode`, `oiint`/`oiiint` via
-     `\mathop{\bigcirc\mkern-14mu\iint}` overlay).
+     "invalid text" in Anki, or a command/escape that prints literally.
+     Two classes:
+     - **Missing command** — the command is absent from Anki's bundled
+       MathJax (no `esint`, so `\oiint`, `\oiiint`, `\ointclockwise` fail while
+       amsMath's `\oint`, `\iint`, `\iiint` work). The house fix lives in
+       `CUSTOM_MACROS` + `_inject_macro_defs` in `auto_mathjax/__init__.py`
+       (precedents: `lambdabar` via `\unicode`, `oiint`/`oiiint` via
+       `\mathop{\bigcirc\mkern-14mu\iint}` overlay).
+     - **Text-mode escape** — Anki's reviewer config removes MathJax's
+       `textmacros` extension, so `\text{A\_B}` renders `A\_B` with a visible
+       backslash (the editor preview uses a different build and looks right).
+       House fix: split it into `\text{A}\_\text{B}` via
+       `_fix_text_mode_underscores`; regression test
+       `test_text_mode_underscore_is_split`. Details and the offline
+       reproducer: `docs/mathjax-rendering.md`.
    - **Conversion bug** — raw `$…$` / bare LaTeX left unwrapped, or prose
      wrongly wrapped. The bug lives in the `_convert_dollar_to_mathjax`
      pipeline: `LINE_SPLIT_RE` segmentation, `DOLLAR_PAIR_RE`,
@@ -50,6 +65,10 @@ Pull the real stored bytes and classify before touching code.
    Note: `pytest -k` filters by substring — `-k oiint` skips `test_oiiint_*`
    (`oiint` is not a substring of `oiiint`). Run the whole suite to be sure.
 
+   For a rendering symptom, also reproduce with Anki's **exact** MathJax
+   config (MathJax 3, `textmacros` removed, CHTML) — see
+   `docs/mathjax-rendering.md`. Vanilla MathJax can hide the bug.
+
 4. **Fix test-first.** Add tests to `auto_mathjax/tests/test_convert.py` next
    to the nearest neighbor (macro preamble tests under "Macro injection",
    conversion tests by category). Mirror the existing style
@@ -72,16 +91,17 @@ Pull the real stored bytes and classify before touching code.
    idempotency):
 
    ```sh
-   python3 .agents/skills/debug-mathjax/scripts/repair_notes.py --dry-run <note-id> [...]
-   python3 .agents/skills/debug-mathjax/scripts/repair_notes.py <note-id> [...]
+   .venv/bin/python3 .agents/skills/debug-mathjax/scripts/repair_notes.py --dry-run <note-id> [...]
+   .venv/bin/python3 .agents/skills/debug-mathjax/scripts/repair_notes.py <note-id> [...]
    ```
 
-   Note IDs come from the step-1 dump header (`=== note <id>: N fields ===`).
-   Pass every note diagnosed in the session; the script writes back only
-   changed fields. Hands-off corruption classes (whitespace-flanked
-   span-placeholder segments, one-off reconstructions) convert to themselves
-   and report "unchanged" — those cards need a manual byte-level repair with
-   the exact intended bytes stated in the report.
+   The script needs `bs4` from `.venv`, so run it with `.venv/bin/python3`.
+   Note IDs come from the step-1 dump header (`=== note <id>: N fields ===`)
+   or from `cardsInfo`/`notesInfo`. Pass every note diagnosed in the session;
+   the script writes back only changed fields. Hands-off corruption classes
+   (whitespace-flanked span-placeholder segments, one-off reconstructions)
+   convert to themselves and report "unchanged" — those cards need a manual
+   byte-level repair with the exact intended bytes stated in the report.
 
 7. **Report with rendering caveats.** Mocked tests cannot observe the rendered
    page, so leave visual judgment to the user. For emulated glyphs (overlay
@@ -90,3 +110,8 @@ Pull the real stored bytes and classify before touching code.
    Remind the user to reload the add-on; for cards outside the AnkiConnect
    repair, re-click the autoMathJax button since macro preambles are injected
    at conversion time.
+
+   For "wrong rendered text" reports (not an error), decode glyphs per block
+   on the whole field first (`docs/mathjax-rendering.md`) and confirm which
+   block and surface (editor / reviewer / preview) before assuming the field
+   swapped content.
