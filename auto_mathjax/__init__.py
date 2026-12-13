@@ -70,6 +70,14 @@ CODE_TAG_RE = re.compile(r'<code>(.*?)</code>', re.IGNORECASE | re.DOTALL)
 # not count against the "leftover prose" check below.
 TEXT_GROUP_RE = re.compile(r'\\(?:text|textbf|textit|mathrm|mathbf|operatorname)\s*\{[^{}]*\}')
 
+# Text-mode groups whose contents Anki's MathJax emits verbatim: Anki disables
+# the `textmacros` extension, so `\text{C4\_mine}` prints a visible backslash
+# instead of an underscore.  The group is split at each `\_` so the underscore
+# is parsed in math mode, which renders the same with or without textmacros.
+TEXT_MODE_GROUP_RE = re.compile(
+    r'\\(textnormal|textsf|texttt|textbf|textit|text|mbox)\s*\{([^{}]*)\}'
+)
+
 # \begin{...} / \end{...} groups whose braces hold an environment name
 # (pmatrix, bmatrix, cases, ...) — a marker of math, not prose.
 ENV_GROUP_RE = re.compile(r'\\(?:begin|end)\s*\{[^{}]*\}')
@@ -773,6 +781,46 @@ def _clean_mathjax_nbsp(html_str):
     return MATHJAX_DELIM_RE.sub(_scrub_delim, html_str)
 
 
+def _fix_text_mode_underscores(html_str):
+    """Split ``\\text{A\\_B}`` into ``\\text{A}\\_\\text{B}`` inside math.
+
+    Anki's MathJax config disables the ``textmacros`` extension, so text-mode
+    contents are emitted verbatim: ``\\text{C4\\_mine}`` renders "C4\\_mine"
+    with a visible backslash.  A math-mode ``\\_`` between two text groups
+    renders the underscore with or without textmacros.
+    Content outside math delimiters is untouched.
+    """
+
+    def _split_content(content):
+        def _split(m):
+            command, body = m.group(1), m.group(2)
+            if '\\_' not in body:
+                return m.group(0)
+            pieces = []
+            for index, part in enumerate(body.split('\\_')):
+                if index:
+                    pieces.append('\\_')
+                if part:
+                    pieces.append('\\' + command + '{' + part + '}')
+            return ''.join(pieces)
+
+        return TEXT_MODE_GROUP_RE.sub(_split, content)
+
+    def _fix_anki(m):
+        return m.group(1) + _split_content(m.group(2)) + m.group(3)
+
+    def _fix_delim(m):
+        # Groups 1-3 for \[...\], groups 4-6 for \(...\)
+        if m.group(1) is not None:
+            opener, content, closer = m.group(1), m.group(2), m.group(3)
+        else:
+            opener, content, closer = m.group(4), m.group(5), m.group(6)
+        return opener + _split_content(content) + closer
+
+    html_str = ANKI_MATHJAX_RE.sub(_fix_anki, html_str)
+    return MATHJAX_DELIM_RE.sub(_fix_delim, html_str)
+
+
 # Regex patterns to match mangled MathJax blocks where rich-text editors
 # (Anki/browser) auto-italicized ^* or _* across math delimiters.
 MANGLED_ANKI_WITH_LATEX_RE = re.compile(
@@ -1254,6 +1302,7 @@ def _convert_dollar_to_mathjax(html_str):
     converted_html = _strip_span_placeholders_in_blocks(converted_html)
     converted_html = _fix_mathjax_braces(converted_html)
     converted_html = _fix_mangled_mathjax(converted_html)
+    converted_html = _fix_text_mode_underscores(converted_html)
     converted_html = _fix_shuffled_text_labels(converted_html)
     converted_html = _fix_split_matrix_env(converted_html)
     converted_html = _fix_cases_row_separator(converted_html)

@@ -2189,3 +2189,66 @@ def test_embedded_subscript_latex_conversion():
     html = r'where \beta_j is the regression coefficient'
     expected = r'where \(\beta_j\) is the regression coefficient'
     assert _convert_dollar_to_mathjax(html) == expected
+
+
+# --- Text-mode escapes: Anki's MathJax drops the textmacros extension ---
+# Anki's MathJax config removes the `textmacros` package, so the contents of
+# \text{...} and friends are emitted literally: \text{C4\_mine} renders as
+# "C4\_mine" (visible backslash) instead of "C4_mine". Splitting the group at
+# each \_ keeps the underscore in math mode, which renders identically with
+# or without textmacros.
+
+
+def test_text_mode_underscore_is_split():
+    r"""Note 1797179572367: \text{C4\_mine} must not show a literal backslash."""
+    assert (
+        _convert_dollar_to_mathjax(r'\(v_{\text{C4\_mine}}\)') == r'\(v_{\text{C4}\_\text{mine}}\)'
+    )
+
+
+def test_text_mode_underscore_splits_all_occurrences():
+    r"""Every \_ inside one text group is split, not just the first."""
+    assert _convert_dollar_to_mathjax(r'\(\text{a\_b\_c}\)') == r'\(\text{a}\_\text{b}\_\text{c}\)'
+
+
+def test_text_mode_underscore_splits_other_text_commands():
+    r"""\textbf/\textit/... carry the same text-mode limitation."""
+    html = r'\(\textbf{a\_b} + \textit{c\_d} + \texttt{e\_f}\)'
+    expected = r'\(\textbf{a}\_\textbf{b} + \textit{c}\_\textit{d} + \texttt{e}\_\texttt{f}\)'
+    assert _convert_dollar_to_mathjax(html) == expected
+
+
+def test_text_mode_underscore_at_group_edges():
+    r"""Leading/trailing/only underscores leave no empty \text{} groups."""
+    html = r'\(\text{\_x} + \text{y\_} + \text{\_}\)'
+    expected = r'\(\_\text{x} + \text{y}\_ + \_\)'
+    assert _convert_dollar_to_mathjax(html) == expected
+
+
+def test_text_mode_underscore_inside_anki_mathjax_tag():
+    r"""The repair applies to already-converted <anki-mathjax> blocks too."""
+    assert (
+        _convert_dollar_to_mathjax(r'<anki-mathjax>v_{\text{C4\_mine}}</anki-mathjax>')
+        == r'<anki-mathjax>v_{\text{C4}\_\text{mine}}</anki-mathjax>'
+    )
+
+
+def test_text_mode_underscore_outside_math_untouched():
+    r"""Prose and math-mode underscores are not text-mode escapes."""
+    html = r'see \text{a\_b} and \(x\_1\) here'
+    assert _convert_dollar_to_mathjax(html) == html
+
+
+def test_text_mode_underscore_split_is_idempotent():
+    r"""The rewritten form contains no \_ inside a text group anymore."""
+    html = r'\(v_{\text{C4\_mine}}\)'
+    once = _convert_dollar_to_mathjax(html)
+    assert _convert_dollar_to_mathjax(once) == once
+
+
+def test_text_mode_underscore_split_from_dollar_pair():
+    r"""A $...$ pair with \text{A\_B} converts and splits in one pass."""
+    assert (
+        _convert_dollar_to_mathjax(r'direction $v_{\text{C4\_mine}}$ here')
+        == r'direction \(v_{\text{C4}\_\text{mine}}\) here'
+    )
