@@ -775,16 +775,17 @@ fmt-check:
 		echo "No Prettier or no files to check"; \
 	fi
 
-# .claude/commands/ is generated from .agents/skills/ (the canonical source) by
-# tools/sync_commands.py. --check regenerates into a temp dir and diffs — the
-# gate runs targets in parallel, so an in-place regenerate here would delete
-# .claude/commands/ under concurrent readers (lint-md/fmt-check) and flake CI.
+# .claude/commands/, .claude/rules/, and .claude/settings.json are generated
+# from .agents/ (the canonical source) by tools/sync_commands.py. --check
+# regenerates into temp dirs and diffs — the gate runs targets in parallel, so
+# an in-place regenerate here would delete .claude/ under concurrent readers
+# (lint-md/fmt-check) and flake CI.
 sync-check:
 	@$(PYTHON) tools/sync_commands.py --check >/dev/null || { \
-		echo "sync-check FAIL: .claude/commands is stale — regenerate with python3 tools/sync_commands.py and commit the result."; \
+		echo "sync-check FAIL: .claude/commands, .claude/rules, or .claude/settings.json is stale — regenerate with python3 tools/sync_commands.py and commit the result."; \
 		exit 1; \
 	}
-	@echo "sync-check: .claude/commands is up to date"
+	@echo "sync-check: .claude/commands, .claude/rules, and .claude/settings.json are up to date"
 
 # Documentation-structure gate: two-tier docs layout, kebab-case prose names,
 # docs/README.md coverage, and portable repo-local links. Wired into VERIFY_GATE

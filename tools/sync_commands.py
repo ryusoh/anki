@@ -22,7 +22,11 @@ from typing import Dict, Tuple
 # Constants
 WORKSPACE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILLS_DIR = os.path.join(WORKSPACE_ROOT, ".agents", "skills")
+RULES_DIR = os.path.join(WORKSPACE_ROOT, ".agents", "rules")
+SETTINGS_FILE = os.path.join(WORKSPACE_ROOT, ".agents", "settings.json")
 COMMANDS_DIR = os.path.join(WORKSPACE_ROOT, ".claude", "commands")
+CLAUDE_RULES_DIR = os.path.join(WORKSPACE_ROOT, ".claude", "rules")
+CLAUDE_SETTINGS_FILE = os.path.join(WORKSPACE_ROOT, ".claude", "settings.json")
 CLAUDE_SKILLS_LINK = os.path.join(WORKSPACE_ROOT, ".claude", "skills")
 
 
@@ -96,19 +100,61 @@ def check(skills_dir: str, commands_dir: str) -> bool:
         return not (comparison.left_only or comparison.right_only or comparison.diff_files)
 
 
-def format_generated_commands(target_dir: str) -> None:
-    """Format generated commands with prettier so output matches `make fmt`.
+def sync_rules(rules_dir: str = RULES_DIR, target_dir: str = CLAUDE_RULES_DIR) -> None:
+    """Mirror canonical .agents/rules/*.md definitions into target_dir."""
+    if os.path.exists(target_dir):
+        shutil.rmtree(target_dir)
+    os.makedirs(target_dir, exist_ok=True)
 
-    Without this, the prettier pass in `make fmt` reformats the generated
-    Markdown after it lands, so a fresh sync always shows phantom drift against
-    the committed files. Mirror the Makefile's invocation to keep sync idempotent.
-    Degrade gracefully if prettier/npx is unavailable (script stays stdlib-only).
-    """
-    if not os.path.isdir(target_dir):
+    if os.path.isdir(rules_dir):
+        for entry in sorted(os.listdir(rules_dir)):
+            if not entry.endswith(".md"):
+                continue
+            src = os.path.join(rules_dir, entry)
+            if not os.path.isfile(src):
+                continue
+            shutil.copyfile(src, os.path.join(target_dir, entry))
+
+    format_generated_commands(target_dir)
+
+
+def check_rules(rules_dir: str = RULES_DIR, claude_rules_dir: str = CLAUDE_RULES_DIR) -> bool:
+    """True if claude_rules_dir matches a fresh mirror of rules_dir."""
+    if not os.path.isdir(claude_rules_dir):
+        return False
+    with tempfile.TemporaryDirectory() as tmp:
+        sync_rules(rules_dir, tmp)
+        comparison = filecmp.dircmp(claude_rules_dir, tmp)
+        return not (comparison.left_only or comparison.right_only or comparison.diff_files)
+
+
+def sync_settings(
+    settings_file: str = SETTINGS_FILE, target_file: str = CLAUDE_SETTINGS_FILE
+) -> None:
+    """Mirror canonical .agents/settings.json into target_file."""
+    if not os.path.isfile(settings_file):
         return
-    files = [
-        os.path.join(target_dir, f) for f in sorted(os.listdir(target_dir)) if f.endswith(".md")
-    ]
+    os.makedirs(os.path.dirname(target_file), exist_ok=True)
+    shutil.copyfile(settings_file, target_file)
+    _run_prettier([target_file])
+
+
+def check_settings(
+    settings_file: str = SETTINGS_FILE, claude_settings_file: str = CLAUDE_SETTINGS_FILE
+) -> bool:
+    """True if claude_settings_file matches a fresh formatted copy of settings_file."""
+    if not os.path.isfile(settings_file):
+        return True
+    if not os.path.isfile(claude_settings_file):
+        return False
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_settings = os.path.join(tmp, "settings.json")
+        sync_settings(settings_file, tmp_settings)
+        return filecmp.cmp(claude_settings_file, tmp_settings, shallow=False)
+
+
+def _run_prettier(files: list[str]) -> None:
+    """Run prettier on the given files, degrading gracefully if unavailable."""
     if not files:
         return
     local_prettier = os.path.join(WORKSPACE_ROOT, "node_modules", ".bin", "prettier")
@@ -131,6 +177,22 @@ def format_generated_commands(target_dir: str) -> None:
         print(f"Warning: prettier failed on generated commands:\n{exc.stderr}")
 
 
+def format_generated_commands(target_dir: str) -> None:
+    """Format generated commands with prettier so output matches `make fmt`.
+
+    Without this, the prettier pass in `make fmt` reformats the generated
+    Markdown after it lands, so a fresh sync always shows phantom drift against
+    the committed files. Mirror the Makefile's invocation to keep sync idempotent.
+    Degrade gracefully if prettier/npx is unavailable (script stays stdlib-only).
+    """
+    if not os.path.isdir(target_dir):
+        return
+    files = [
+        os.path.join(target_dir, f) for f in sorted(os.listdir(target_dir)) if f.endswith(".md")
+    ]
+    _run_prettier(files)
+
+
 def ensure_skills_symlink(target_link: str = CLAUDE_SKILLS_LINK) -> None:
     """Ensure .claude/skills symlink exists pointing to ../.agents/skills."""
     claude_base = os.path.dirname(target_link)
@@ -151,17 +213,21 @@ def main() -> None:
     )
     args = parser.parse_args()
     if args.check:
-        if check(SKILLS_DIR, COMMANDS_DIR):
-            print("sync-check: .claude/commands is up to date")
+        if check(SKILLS_DIR, COMMANDS_DIR) and check_rules() and check_settings():
+            print(
+                "sync-check: .claude/commands, .claude/rules, and .claude/settings.json are up to date"
+            )
             sys.exit(0)
         print(
-            "sync-check FAIL: .claude/commands is stale — regenerate with "
-            "python3 tools/sync_commands.py and commit the result."
+            "sync-check FAIL: .claude/commands, .claude/rules, or .claude/settings.json is stale — "
+            "regenerate with python3 tools/sync_commands.py and commit the result."
         )
         sys.exit(1)
     generate(SKILLS_DIR, COMMANDS_DIR)
+    sync_rules()
+    sync_settings()
     ensure_skills_symlink()
-    print("Successfully synchronized Agent Skills to Claude commands.")
+    print("Successfully synchronized Agent Skills, rules, and settings to Claude Code.")
 
 
 if __name__ == "__main__":

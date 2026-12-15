@@ -16,13 +16,21 @@ SCRIPT_REF_PATTERN = re.compile(
 )
 
 
+# Keep AGENTS.md compact (~100 lines / <= 10 KB) so it acts as a fast routing map.
+AGENTS_MD_MAX_BYTES = 10_000
+
+
 def _collect_markdown_files() -> list[Path]:
-    """Collect AGENTS.md and agent skill definitions."""
+    """Collect AGENTS.md, path-scoped rules, and agent skill definitions."""
     md_files = [REPO_ROOT / "AGENTS.md"]
+
+    rules_dir = REPO_ROOT / ".agents" / "rules"
+    if rules_dir.is_dir():
+        md_files.extend(sorted(rules_dir.rglob("*.md")))
 
     skills_dir = REPO_ROOT / ".agents" / "skills"
     if skills_dir.is_dir():
-        md_files.extend(skills_dir.rglob("*.md"))
+        md_files.extend(sorted(skills_dir.rglob("*.md")))
 
     return [f for f in md_files if f.is_file()]
 
@@ -69,3 +77,13 @@ def test_core_infrastructure_tools_exist():
 
     missing = [tool for tool in core_tools if not (REPO_ROOT / tool).is_file()]
     assert not missing, f"Core infrastructure tools missing: {missing}"
+
+
+def test_agents_md_size_budget():
+    """AGENTS.md must stay under the auto-load byte ceiling to avoid truncation."""
+    agents_path = REPO_ROOT / "AGENTS.md"
+    size = agents_path.stat().st_size
+    assert size <= AGENTS_MD_MAX_BYTES, (
+        f"AGENTS.md is {size} bytes (budget: {AGENTS_MD_MAX_BYTES}); "
+        "offload verbose subsystem prose to .agents/rules/ or docs/."
+    )

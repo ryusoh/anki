@@ -1,5 +1,89 @@
 {
   "worktree": {
     "baseRef": "head"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(ls:*)",
+      "Bash(cat:*)",
+      "Bash(head:*)",
+      "Bash(tail:*)",
+      "Bash(wc:*)",
+      "Bash(find:*)",
+      "Bash(grep:*)",
+      "Bash(git status:*)",
+      "Bash(git ls-files:*)",
+      "Bash(git log:*)",
+      "Bash(git shortlog:*)",
+      "Bash(git diff:*)",
+      "Bash(make check:*)",
+      "Bash(make check-node:*)",
+      "Bash(make check-py:*)",
+      "Bash(make test-py:*)",
+      "Bash(make test-addon:*)",
+      "Bash(make typecheck-addon:*)",
+      "Bash(make typecheck-js:*)",
+      "Bash(make quality-py:*)",
+      "Bash(make lint:*)",
+      "Bash(make lint-fix:*)",
+      "Bash(make fmt:*)",
+      "Bash(make fmt-py:*)",
+      "Bash(make depcheck:*)",
+      "Bash(make design-check:*)",
+      "Bash(make docs-check:*)",
+      "Bash(make sync-check:*)",
+      "Bash(make thinking-check:*)",
+      "Bash(make bot-pr-check:*)",
+      "Bash(npx jest:*)",
+      "Bash(npx eslint:*)",
+      "Bash(npx stylelint:*)",
+      "Bash(npx prettier:*)",
+      "Bash(npx markdownlint-cli:*)",
+      "Bash(.venv/bin/ruff:*)",
+      "Bash(.venv/bin/black:*)",
+      "Bash(.venv/bin/mypy:*)",
+      "Bash(.venv/bin/python3 -m pytest:*)"
+    ],
+    "deny": [],
+    "ask": []
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); rel=\"${f#$(pwd)/}\"; case \"$rel\" in data/anki/*.py|data/anki/tests/*) ;; data/anki/*) echo \"Blocked: data/anki/ is pipeline output. Regenerate via make fetch instead of hand-editing.\" >&2; exit 2 ;; esac; exit 0"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cmd=$(jq -r '.tool_input.command // empty'); if printf '%s' \"$cmd\" | grep -qE '(^|[;&|[:space:]])(tsc|npx[[:space:]]+tsc)([[:space:]]|$)'; then echo \"Blocked: use 'make typecheck-js' or './node_modules/.bin/tsc -p jsconfig.json' instead of bare tsc.\" >&2; exit 2; fi; if printf '%s' \"$cmd\" | grep -qE '(^|[;&|[:space:]])git[[:space:]]+(reset[[:space:]]+--hard|clean[[:space:]]+-[a-zA-Z]*f|checkout[[:space:]]+--[[:space:]]+\\.|commit[[:space:]].*--no-verify|push[[:space:]].*--no-verify)'; then echo \"Blocked: destructive git reset/clean or --no-verify requires explicit user OK.\" >&2; exit 2; fi; exit 0"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in *.js|*.css|*.md|*.html|*.json) if [ -f \"$f\" ]; then if [ -x ./node_modules/.bin/prettier ]; then ./node_modules/.bin/prettier --write \"$f\" >/dev/null 2>&1; else npx prettier --write \"$f\" >/dev/null 2>&1; fi; fi ;; esac; exit 0",
+            "statusMessage": "Formatting with prettier"
+          },
+          {
+            "type": "command",
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in *.py) if [ -f \"$f\" ] && [ -x .venv/bin/black ]; then .venv/bin/black -q \"$f\" >/dev/null 2>&1; [ -x .venv/bin/ruff ] && .venv/bin/ruff check --fix -q \"$f\" >/dev/null 2>&1; fi ;; esac; exit 0",
+            "statusMessage": "Formatting Python with black/ruff"
+          }
+        ]
+      }
+    ]
   }
 }

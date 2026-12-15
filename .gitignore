@@ -205,6 +205,13 @@ mutants/
 # Agent task state ledgers
 .agents/state/
 
+# Claude Code generated/synced files (canonical sources live in .agents/)
+.claude/*
+!.claude/commands/
+!.claude/rules/
+!.claude/skills
+!.claude/settings.json
+
 # Agent scratch, verification logs, and PR draft files
 pr_body.txt
 pr_description.txt

@@ -204,11 +204,15 @@ def test_ensure_skills_symlink_exists(tmp_path):
 def test_main_generate(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["sync_commands.py"])
     monkeypatch.setattr(sync_commands, "generate", lambda s, t: print("mock_generate"))
+    monkeypatch.setattr(sync_commands, "sync_rules", lambda: print("mock_rules"))
+    monkeypatch.setattr(sync_commands, "sync_settings", lambda: print("mock_settings"))
     monkeypatch.setattr(sync_commands, "ensure_skills_symlink", lambda: print("mock_symlink"))
 
     sync_commands.main()
     out = capsys.readouterr().out
     assert "mock_generate" in out
+    assert "mock_rules" in out
+    assert "mock_settings" in out
     assert "mock_symlink" in out
     assert "Successfully synchronized" in out
 
@@ -218,11 +222,16 @@ def test_main_check_pass(monkeypatch, capsys):
 
     monkeypatch.setattr("sys.argv", ["sync_commands.py", "--check"])
     monkeypatch.setattr(sync_commands, "check", lambda s, t: True)
+    monkeypatch.setattr(sync_commands, "check_rules", lambda: True)
+    monkeypatch.setattr(sync_commands, "check_settings", lambda: True)
 
     with pytest.raises(SystemExit) as excinfo:
         sync_commands.main()
     assert excinfo.value.code == 0
-    assert "sync-check: .claude/commands is up to date" in capsys.readouterr().out
+    assert (
+        "sync-check: .claude/commands, .claude/rules, and .claude/settings.json are up to date"
+        in capsys.readouterr().out
+    )
 
 
 def test_main_check_fail(monkeypatch, capsys):
@@ -235,3 +244,28 @@ def test_main_check_fail(monkeypatch, capsys):
         sync_commands.main()
     assert excinfo.value.code == 1
     assert "sync-check FAIL" in capsys.readouterr().out
+
+
+def test_sync_and_check_rules(tmp_path, monkeypatch):
+    monkeypatch.setattr(sync_commands, "format_generated_commands", lambda d: None)
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    (rules / "demo.md").write_text("# Demo rule\n", encoding="utf-8")
+    target = tmp_path / "claude_rules"
+
+    assert sync_commands.check_rules(str(rules), str(target)) is False
+    sync_commands.sync_rules(str(rules), str(target))
+    assert (target / "demo.md").read_text(encoding="utf-8") == "# Demo rule\n"
+    assert sync_commands.check_rules(str(rules), str(target)) is True
+
+
+def test_sync_and_check_settings(tmp_path, monkeypatch):
+    monkeypatch.setattr(sync_commands, "_run_prettier", lambda files: None)
+    src = tmp_path / "agents_settings.json"
+    src.write_text('{"a": 1}\n', encoding="utf-8")
+    dst = tmp_path / "claude" / "settings.json"
+
+    assert sync_commands.check_settings(str(src), str(dst)) is False
+    sync_commands.sync_settings(str(src), str(dst))
+    assert dst.read_text(encoding="utf-8") == '{"a": 1}\n'
+    assert sync_commands.check_settings(str(src), str(dst)) is True
