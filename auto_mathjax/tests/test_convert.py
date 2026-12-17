@@ -293,6 +293,28 @@ def test_pmatrix_environment_idempotent():
     assert first == second == '\\[\\begin{pmatrix} a &amp; b \\end{pmatrix}\\]'
 
 
+def test_double_dollar_cases_with_row_spacing_converts():
+    r"""Note 1797485603969: \\[8pt] is a LaTeX line break with optional spacing,
+    not an opening \[ MathJax delimiter — $$...$$ and following $x_0$ must convert."""
+    html = (
+        '$$\\phi_i(x) = \\begin{cases} x, &amp; a \\\\[8pt] 0, &amp; b \\end{cases}$$\n'
+        '(注：在最左端 $x_0$ 和最右端 $x_N$ 处)<ul><li>next</li></ul>'
+    )
+    first = _convert_dollar_to_mathjax(html)
+    assert first == (
+        '\\[\\phi_i(x) = \\begin{cases} x, &amp; a \\\\[8pt] 0, &amp; b \\end{cases}\\]\n'
+        '(注：在最左端 \\(x_0\\) 和最右端 \\(x_N\\) 处)<ul><li>next</li></ul>'
+    )
+    assert _convert_dollar_to_mathjax(first) == first
+
+
+def test_multiline_display_block_with_row_spacing_closes_cleanly():
+    r"""\\[8pt] inside a multi-line \[...\] block must not distort math state."""
+    html = '\\[\\begin{cases}\na \\\\[8pt]\nb\n\\end{cases}\\]<br>then $x_0$ here'
+    expected = '\\[\\begin{cases}\na \\\\[8pt]\nb\n\\end{cases}\\]<br>then \\(x_0\\) here'
+    assert _convert_dollar_to_mathjax(html) == expected
+
+
 # --- Bare LaTeX (no $ delimiters) Tests ---
 
 

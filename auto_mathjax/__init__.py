@@ -44,7 +44,7 @@ LINE_SPLIT_RE = re.compile(
 DOLLAR_PAIR_RE = re.compile(r'(?<!\\)\$\$([^$]+?)\$\$|(?<!\\)\$([^$\n]+?)\$')
 
 # Patterns indicating content is already MathJax-wrapped
-ALREADY_MATHJAX_RE = re.compile(r'\\[(\(|\[]|<anki-mathjax', re.IGNORECASE)
+ALREADY_MATHJAX_RE = re.compile(r'(?<!\\)(?:\\\\)*\\[\(\[]|<anki-mathjax', re.IGNORECASE)
 
 # Whitelisted LaTeX commands that mark a line as bare LaTeX. A generic
 # \[a-zA-Z]+ would false-positive on Windows paths like C:\Users\name.
@@ -108,7 +108,7 @@ HTML_TAG_RE = re.compile(r'<[^>]+>')
 # MathJax open/close delimiters, for tracking a \[...\] (or \(...\)) block
 # that spans multiple logical lines: everything until the closer is already
 # math and must not be touched.
-MATH_DELIM_RE = re.compile(r'\\([\[\]()])')
+MATH_DELIM_RE = re.compile(r'(?<!\\)(?:\\\\)*\\([\[\]()])')
 _MATH_CLOSER = {'[': ']', '(': ')'}
 
 # A "math run" embedded in a prose line: one or more \command tokens (brace
