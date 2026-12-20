@@ -482,6 +482,26 @@ def test_valid_superscript_still_converts():
     assert _convert_dollar_to_mathjax('$x^*$') == '\\(x^*\\)'
 
 
+def test_standalone_superscript_marker_converts():
+    """Note 1797733773550: standalone $^*$ (conjugate transpose marker) in prose converts."""
+    html = (
+        '<ul><li><b>Penrose 条件（Moore-Penrose Conditions）</b>：'
+        '唯一确定任意矩阵 \\(A\\) 的伪逆 \\(A^+\\) 的四条代数公理'
+        '（$^*$ 表示共轭转置，实矩阵即为转置）：</li></ul>'
+    )
+    expected = (
+        '<ul><li><b>Penrose 条件（Moore-Penrose Conditions）</b>：'
+        '唯一确定任意矩阵 \\(A\\) 的伪逆 \\(A^+\\) 的四条代数公理'
+        '（\\(^*\\) 表示共轭转置，实矩阵即为转置）：</li></ul>'
+    )
+    assert _convert_dollar_to_mathjax(html) == expected
+    assert _convert_dollar_to_mathjax('$^*$') == '\\(^*\\)'
+    assert _convert_dollar_to_mathjax('$^†$') == '\\(^†\\)'
+    assert _convert_dollar_to_mathjax("$^'$") == "\\(^'\\)"
+    # Idempotent on rerun
+    assert _convert_dollar_to_mathjax(expected) == expected
+
+
 def test_command_operand_superscript_converts():
     r"""$A = A^\dagger$ — the ^ operand is a \command. Stripping the command
     before the dangling-^ check must not orphan the operator."""

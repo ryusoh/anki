@@ -334,8 +334,11 @@ def _looks_like_math_content(inner):
             return True
         return False
     # A dangling superscript/subscript operator (^/_) with no operand is not
-    # valid LaTeX; MathJax renders it as a red-on-yellow error.
+    # valid LaTeX; MathJax renders it as a red-on-yellow error. Standalone
+    # superscript markers (e.g. ^*, ^†, ^') are valid notation in prose.
     core = stripped.strip()
+    if re.fullmatch(r'\^[*†\'"]', core):
+        return True
     if core and (core[0] in '^_' or core[-1] in '^_'):
         return False
     has_math_op = bool(re.search(r'[=+*^_<>]', stripped))
