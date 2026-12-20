@@ -918,7 +918,10 @@ def test_conversion_resumes_after_display_block():
 
 def test_cjk_prose_line_not_display_wrapped():
     html = '<ul><li><div>只玩几何优势为正的游戏：确保 (E\\ln(1+r)&gt;0)。</div>'
-    assert _convert_dollar_to_mathjax(html) == html
+    expected = '<ul><li><div>只玩几何优势为正的游戏：确保 \\((E\\ln(1+r)&gt;0)\\)。</div>'
+    result = _convert_dollar_to_mathjax(html)
+    assert '\\[' not in result
+    assert result == expected
 
 
 def test_cjk_prose_greek_product_wrapped():
@@ -2294,3 +2297,44 @@ def test_text_mode_underscore_split_from_dollar_pair():
         _convert_dollar_to_mathjax(r'direction $v_{\text{C4\_mine}}$ here')
         == r'direction \(v_{\text{C4}\_\text{mine}}\) here'
     )
+
+
+# --- HTML-escaped inequalities (&lt;, &gt;) in CJK prose ---
+
+
+def test_cjk_prose_sum_hat_mu_gt_zero_wrapped():
+    r"""Note 1797744561541: bare \sum \hat{\mu}_i &gt; 0 in CJK prose wraps inline."""
+    html = r'通常只说明大家的主观估计胜率满足 \sum \hat{\mu}_i &gt; 0（即共同高估了自己）。'
+    expected = r'通常只说明大家的主观估计胜率满足 \(\sum \hat{\mu}_i &gt; 0\)（即共同高估了自己）。'
+    assert _convert_dollar_to_mathjax(html) == expected
+
+
+def test_cjk_prose_mu_inequalities_wrapped():
+    r"""Note 1797744580634: bare \mu &gt; 0 and \hat{\mu} &gt; \mu in CJK prose wrap inline."""
+    assert (
+        _convert_dollar_to_mathjax(r'<div>已知真实正胜率 \mu &gt; 0</div>')
+        == r'<div>已知真实正胜率 \(\mu &gt; 0\)</div>'
+    )
+    assert (
+        _convert_dollar_to_mathjax(r'<div>多数人误判 \hat{\mu} &gt; \mu，掉入双倍凯利拖累</div>')
+        == r'<div>多数人误判 \(\hat{\mu} &gt; \mu\)，掉入双倍凯利拖累</div>'
+    )
+
+
+def test_cjk_prose_bare_symbol_lt_symbol_wrapped():
+    r"""Bare \mu &lt; \nu with no digits or braces wraps inline via &lt; relation."""
+    html = r'<div>满足 \mu &lt; \nu 时收敛</div>'
+    assert _convert_dollar_to_mathjax(html) == r'<div>满足 \(\mu &lt; \nu\) 时收敛</div>'
+
+
+def test_cjk_prose_html_escaped_inequality_idempotent():
+    r"""Wrapped &gt; / &lt; formulas stay unchanged on a second pass."""
+    html = r'通常只说明大家的主观估计胜率满足 \sum \hat{\mu}_i &gt; 0（即共同高估了自己）。'
+    once = _convert_dollar_to_mathjax(html)
+    assert _convert_dollar_to_mathjax(once) == once
+
+
+def test_cjk_prose_amp_entity_still_rejected():
+    r"""Non-comparison HTML entities like &amp; still disqualify self-contained math."""
+    html = r'<div>这里 \alpha &amp; \beta 不是不等式</div>'
+    assert _convert_dollar_to_mathjax(html) == html

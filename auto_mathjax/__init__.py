@@ -450,7 +450,9 @@ def _is_self_contained_math(core):
         return False
     if CJK_RE.search(core):
         return False
-    if re.search(r'[<>&;]', core):
+    has_rel_entity = '&lt;' in core or '&gt;' in core
+    sanitized = core.replace('&lt;', ' ').replace('&gt;', ' ')
+    if re.search(r'[<>&;]', sanitized):
         return False
     if (
         core.count('(') != core.count(')')
@@ -458,9 +460,9 @@ def _is_self_contained_math(core):
         or core.count('[') != core.count(']')
     ):
         return False
-    if not (HAS_STRUCTURE_RE.search(core) or has_sub_sup):
+    if not (HAS_STRUCTURE_RE.search(core) or has_sub_sup or has_rel_entity):
         return False
-    stripped = TEXT_GROUP_RE.sub(' ', core)
+    stripped = TEXT_GROUP_RE.sub(' ', sanitized)
     stripped = ANY_LATEX_COMMAND_RE.sub(' ', stripped)
     stripped = SUB_SUPER_GROUP_RE.sub(' ', stripped)
     words = re.findall(r'[a-zA-Z]+', stripped)
