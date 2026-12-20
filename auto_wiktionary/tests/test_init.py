@@ -160,3 +160,136 @@ def test_apply_wiktionary_exception():
     ):
         _apply_wiktionary(editor, "test")
     # Coverage should handle the exception catch block silently
+
+
+def test_apply_wiktionary_no_candidates():
+    editor = MagicMock()
+    with (
+        patch("auto_wiktionary.detect_language", return_value="en"),
+        patch("auto_wiktionary.fetch_wiktionary_html", return_value=""),
+        patch("auto_wiktionary.get_wiktionary_candidates", return_value=[]),
+        patch("auto_wiktionary.tooltip") as mock_tooltip,
+    ):
+        _apply_wiktionary(editor, "not_found")
+        mock_tooltip.assert_called_with(
+            "Word 'not_found' not found in en.wiktionary and no suggestions found."
+        )
+
+
+def test_apply_wiktionary_redirect_fetch_fails():
+    editor = MagicMock()
+    with (
+        patch("auto_wiktionary.detect_language", return_value="ja"),
+        patch(
+            "auto_wiktionary.fetch_wiktionary_html", side_effect=["redirect_html", "Error: failed"]
+        ),
+        patch("auto_wiktionary.detect_kanji_redirect", return_value=("reading", ["reading"])),
+        patch("auto_wiktionary.tooltip") as mock_tooltip,
+    ):
+        _apply_wiktionary(editor, "kanji")
+        mock_tooltip.assert_called_with("Could not fetch redirected reading 'reading'.")
+
+
+def test_apply_wiktionary_redirect_success_with_readings():
+    editor = MagicMock()
+    editor.note.keys.return_value = ["Front", "Back"]
+    editor.note.fields = ["Kanji", ""]
+    editor.addMode = False
+
+    with (
+        patch("auto_wiktionary.detect_language", return_value="ja"),
+        patch("auto_wiktionary.fetch_wiktionary_html", side_effect=["redirect_html", "valid_html"]),
+        patch("auto_wiktionary.detect_kanji_redirect", return_value=("reading", ["reading"])),
+        patch("auto_wiktionary.parse_wiktionary_html", return_value="<p>def</p>"),
+        patch("auto_wiktionary.inject_redirect_pronunciation", return_value="<p>def injected</p>"),
+    ):
+        _apply_wiktionary(editor, "kanji")
+
+    assert "def injected" in editor.note.fields[1]
+
+
+def test_apply_wiktionary_none_note_post_fetch():
+    editor = MagicMock()
+    editor.note = None
+    with (
+        patch("auto_wiktionary.detect_language", return_value="ja"),
+        patch("auto_wiktionary.fetch_wiktionary_html", return_value="valid_html"),
+        patch("auto_wiktionary.detect_kanji_redirect", return_value=None),
+        patch("auto_wiktionary.parse_wiktionary_html", return_value="<p>def</p>"),
+    ):
+        _apply_wiktionary(editor, "word")
+
+
+def test_apply_wiktionary_flush_exception():
+    editor = MagicMock()
+    editor.note.keys.return_value = ["Front", "Back"]
+    editor.note.fields = ["Kanji", ""]
+    editor.addMode = False
+    editor.note.flush.side_effect = Exception("flush error")
+
+    with (
+        patch("auto_wiktionary.detect_language", return_value="ja"),
+        patch("auto_wiktionary.fetch_wiktionary_html", return_value="valid_html"),
+        patch("auto_wiktionary.detect_kanji_redirect", return_value=None),
+        patch("auto_wiktionary.parse_wiktionary_html", return_value="<p>def</p>"),
+    ):
+        _apply_wiktionary(editor, "word")
+
+    editor.loadNoteKeepingFocus.assert_called_once()
+
+
+def test_merge_definition_with_did_you_mean():
+    from auto_wiktionary.utils import merge_definition
+
+    assert (
+        merge_definition(
+            "<p>Word 'xyz' not found. Did you mean:</p><ul><li>...</li></ul>", "New Def"
+        )
+        == "New Def"
+    )
+    assert (
+        merge_definition("<div><p>Word 'xyz' not found. Did you mean:</p></div>", "New Def")
+        == "New Def"
+    )
+    assert merge_definition("Word 'xyz' not found. Did you mean:</p>", "New Def") == "New Def"
+
+
+def test_merge_definition_pronunciation_overlap():
+    from auto_wiktionary.utils import merge_definition
+
+    assert (
+        merge_definition("<p>pron</p><p>other</p>", "<p>pron</p><p>new def</p>")
+        == "<p>pron</p><p>new def</p><p>other</p>"
+    )
+    assert (
+        merge_definition("<div><p>pron</p><p>other</p></div>", "<p>pron</p><p>new def</p>")
+        == "<p>pron</p><p>new def</p><p>other</p></div>"
+    )
+
+
+def test_merge_definition_with_br():
+    from auto_wiktionary.utils import merge_definition
+
+    assert merge_definition("<br>", "New Def") == "New Def"
+    assert merge_definition("<div><br></div>", "New Def") == "New Def"
+
+
+def test_parse_wiktionary_html_no_results():
+    from auto_wiktionary.utils import parse_wiktionary_html
+
+    assert parse_wiktionary_html("<div><p>some content</p></div>", "ja") == ""
+
+
+def test_parse_wiktionary_html_inline_reading():
+    from auto_wiktionary.utils import parse_wiktionary_html
+
+    html_with_reading = """
+    <h2><span id="Japanese">Japanese</span></h2>
+    <div>
+        <span class="Latn" lang="ja-Latn">reading</span>。
+        <ol>
+            <li>Definition 1</li>
+        </ol>
+    </div>
+    """
+    parse_wiktionary_html(html_with_reading, "ja")

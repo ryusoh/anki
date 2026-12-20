@@ -274,3 +274,48 @@ def test_detect_local_proxy_recv_success():
 def test_build_direct_opener():
     opener = proxy_fallback._build_direct_opener()
     assert opener is not None
+
+
+def test_detect_local_proxy_oserror():
+    with (
+        patch('urllib.request.getproxies', return_value={}),
+        patch('socket.create_connection', side_effect=OSError),
+    ):
+        assert proxy_fallback._detect_local_proxy([1234]) is None
+
+
+def test_urlopen_with_proxy_fallback_httperror_direct():
+    with patch('urllib.request.urlopen', side_effect=HTTPError('url', 404, 'Not Found', {}, None)):
+        with pytest.raises(HTTPError):
+            urlopen_with_proxy_fallback('http://example.com')
+
+
+def test_urlopen_with_proxy_fallback_httperror_proxy():
+    proxy_fallback._proxy_opener = MagicMock()
+    proxy_fallback._proxy_opener.open.side_effect = HTTPError('url', 404, 'Not Found', {}, None)
+    with pytest.raises(HTTPError):
+        urlopen_with_proxy_fallback('http://example.com')
+
+
+def test_detect_local_proxy_oserror_on_sendall():
+    with (
+        patch('urllib.request.getproxies', return_value={}),
+        patch('socket.create_connection') as mock_conn,
+    ):
+        mock_sock = MagicMock()
+        mock_sock.sendall.side_effect = OSError('Test error')
+        mock_conn.return_value.__enter__.return_value = mock_sock
+
+        assert proxy_fallback._detect_local_proxy(ports=[1234]) == 'http://127.0.0.1:1234'
+
+
+def test_detect_local_proxy_http_success():
+    with (
+        patch('urllib.request.getproxies', return_value={}),
+        patch('socket.create_connection') as mock_conn,
+    ):
+        mock_sock = MagicMock()
+        mock_sock.recv.return_value = b'HTTP/1.1 200 OK'
+        mock_conn.return_value.__enter__.return_value = mock_sock
+
+        assert proxy_fallback._detect_local_proxy(ports=[1234]) == 'http://127.0.0.1:1234'

@@ -282,4 +282,15 @@ class TestDebugCoverage:
     def test_assert_equal_false_isinstance_none_exception_handled(self):
         from enhance_main_window.debug import assertEqual
 
-        pass
+        class GenMock:
+            def firstDifference(self, other):
+                return "string_difference"
+
+        class NotGenMock:
+            pass
+
+        with pytest.raises(TypeError):
+            assertEqual(GenMock(), GenMock())
+
+        assert not assertEqual(GenMock(), NotGenMock())
+        assert not assertEqual(NotGenMock(), GenMock())

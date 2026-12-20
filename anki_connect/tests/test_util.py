@@ -1,5 +1,9 @@
+import importlib
+import os
 import sys
 import unittest.mock as mock
+from unittest.mock import MagicMock, patch
+
 import pytest
 
 from anki_connect import util
@@ -93,3 +97,54 @@ def test_batched():
     items = [1, 2, 3, 4, 5]
     batches = list(util.batched(items, 2))
     assert batches == [(1, 2), (3, 4), (5,)]
+
+
+def test_patch_anki_null_stdout():
+    with patch("sys.stdout", None):
+        with patch("builtins.open", return_value="mock_stdout") as mock_open:
+            util.patch_anki_2_1_50_having_null_stdout_on_windows()
+            assert sys.stdout == "mock_stdout"
+            mock_open.assert_called_with(os.devnull, "w", encoding="utf8")
+
+
+def test_patch_anki_not_null_stdout():
+    mock_stdout = MagicMock()
+    with patch("sys.stdout", mock_stdout):
+        with patch("builtins.open") as mock_open:
+            util.patch_anki_2_1_50_having_null_stdout_on_windows()
+            assert sys.stdout == mock_stdout
+            mock_open.assert_not_called()
+
+
+def test_batched_py311_fallback():
+    with patch("sys.version_info", (3, 11)):
+        importlib.reload(util)
+
+        assert list(util.batched([1, 2, 3, 4, 5], 2)) == [(1, 2), (3, 4), (5,)]
+        assert list(util.batched([], 2)) == []
+
+    importlib.reload(util)
+
+
+def test_setting_returns_configured_value():
+    mock_mw = MagicMock()
+    mock_mw.addonManager.getConfig.return_value = {"key1": "value1"}
+    with patch("anki_connect.util.aqt", MagicMock(mw=mock_mw)):
+        with patch.dict("anki_connect.util.DEFAULT_CONFIG", {"key1": "default1"}):
+            assert util.setting("key1") == "value1"
+
+
+def test_setting_default():
+    mock_mw = MagicMock()
+    mock_mw.addonManager.getConfig.return_value = {}
+    with patch("anki_connect.util.aqt", MagicMock(mw=mock_mw)):
+        with patch.dict("anki_connect.util.DEFAULT_CONFIG", {"key2": "default2"}):
+            assert util.setting("key2") == "default2"
+
+
+def test_setting_exception():
+    mock_mw = MagicMock()
+    mock_mw.addonManager.getConfig.side_effect = Exception("Test Exception")
+    with patch("anki_connect.util.aqt", MagicMock(mw=mock_mw)):
+        with pytest.raises(Exception, match="setting key3 not found"):
+            util.setting("key3")

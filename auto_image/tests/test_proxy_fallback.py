@@ -131,3 +131,15 @@ def test_download_image_falls_back_to_proxy():
         patch('urllib.request.build_opener', return_value=opener),
     ):
         assert utils.download_image('https://example.com/a.jpg') == b'image-bytes'
+
+
+def test_detect_local_proxy_oserror():
+    with patch('socket.create_connection', side_effect=OSError):
+        assert proxy_fallback._detect_local_proxy([1234]) is None
+
+
+def test_urlopen_with_proxy_fallback_httperror_proxy():
+    proxy_fallback._proxy_opener = MagicMock()
+    proxy_fallback._proxy_opener.open.side_effect = HTTPError('url', 404, 'Not Found', {}, None)
+    with pytest.raises(HTTPError):
+        urlopen_with_proxy_fallback('req')

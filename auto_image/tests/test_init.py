@@ -376,3 +376,53 @@ class TestEditorButton:
         on_editor_did_init_buttons(buttons, editor)
         assert "btn" in buttons
         editor.addButton.assert_called_once()
+
+
+def test_apply_image_flush_exception():
+    editor = _make_editor(fields=["Test", ""])
+    editor.note.flush.side_effect = Exception("flush error")
+
+    with (
+        patch("auto_image.clean_html_text", return_value="test_flush"),
+        patch("auto_image.fetch_image_results", return_value=["url"]),
+        patch("auto_image.download_image", return_value=b"data"),
+        patch("auto_image._save_to_media", return_value="img.jpg"),
+    ):
+        _apply_image(editor, "test_flush")
+
+    editor.loadNoteKeepingFocus.assert_called_once()
+
+
+def test_apply_image_load_exception():
+    editor = _make_editor(fields=["Test", ""])
+    editor.loadNoteKeepingFocus.side_effect = Exception("load error")
+
+    with (
+        patch("auto_image.clean_html_text", return_value="test_load"),
+        patch("auto_image.fetch_image_results", return_value=["url"]),
+        patch("auto_image.download_image", return_value=b"data"),
+        patch("auto_image._save_to_media", return_value="img.jpg"),
+    ):
+        _apply_image(editor, "test_load")
+
+    editor.note.flush.assert_called_once()
+
+
+def test_use_front_field_none_note():
+    editor = MagicMock()
+    editor.note = None
+    _use_front_field(editor)
+
+
+def test_save_to_media():
+    import auto_image
+
+    auto_image.mw = MagicMock()
+    auto_image.mw.col.media.write_data = MagicMock(return_value="auto_image_test_query____1.jpg")
+
+    filename = auto_image._save_to_media(b"dummy_data", "test query!@#", 1)
+
+    assert filename == "auto_image_test_query____1.jpg"
+    auto_image.mw.col.media.write_data.assert_called_once_with(
+        "auto_image_test_query____1.jpg", b"dummy_data"
+    )
