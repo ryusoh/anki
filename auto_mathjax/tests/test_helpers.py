@@ -1,17 +1,33 @@
-import re
-
-import pytest
-from bs4 import BeautifulSoup
-
 import auto_mathjax
 from auto_mathjax import (
     _inject_macro_defs,
-    _looks_like_bare_latex,
     _looks_like_math_content,
     _track_math_state,
     _unwrap_mathjax_from_ignored_containers,
     _wrap_embedded_latex,
 )
+
+
+def test_bare_command_wrap():
+    text = "\\displaystyle O(\\log N)"
+    assert _wrap_embedded_latex(text) == "\\displaystyle O(\\log N)"
+    text = "O(\\log N)"
+    assert _wrap_embedded_latex(text) == "O(\\log N)"
+    text = "\\log"
+    assert _wrap_embedded_latex(text) == "\\log"
+    text = "\\log "
+    assert _wrap_embedded_latex(text) == "\\log "
+    text = "\\frac"
+    assert _wrap_embedded_latex(text) == "\\frac"
+    text = "\\frac "
+    assert _wrap_embedded_latex(text) == "\\frac "
+
+
+def test_bare_command_wrap_trim_only():
+    text = "\\ "
+    assert _wrap_embedded_latex(text) == "\\ "
+    text = "\\"
+    assert _wrap_embedded_latex(text) == "\\"
 
 
 def test_looks_like_math_content():
@@ -22,10 +38,10 @@ def test_looks_like_math_content():
 
 def test_track_math_state():
     assert _track_math_state(None, "\\[ math \\]") is None
-    assert _track_math_state(None, "\\[ math") == '['
-    assert _track_math_state('(', "\\) math") is None
-    assert _track_math_state(None, "\\( math") == '('
-    assert _track_math_state('(', "\\]") == '('
+    assert _track_math_state(None, "\\[ math") == "["
+    assert _track_math_state("(", "\\) math") is None
+    assert _track_math_state(None, "\\( math") == "("
+    assert _track_math_state("(", "\\]") == "("
     assert _track_math_state(None, "\\]") is None
 
 
@@ -56,7 +72,5 @@ def test_unwrap_math_ignored_containers():
 
 
 def test_wrap_embedded_latex_empty_core(monkeypatch):
-    import auto_mathjax
-
-    monkeypatch.setattr(auto_mathjax, '_RUN_TRIM_CHARS', '\\to ')
-    assert _wrap_embedded_latex(' \\to ') == ' \\to '
+    monkeypatch.setattr(auto_mathjax, "_RUN_TRIM_CHARS", "\\to ")
+    assert _wrap_embedded_latex(" \\to ") == " \\to "

@@ -2385,3 +2385,8 @@ def test_cjk_prose_hyphenated_short_word_not_arithmetic():
     r"""A hyphen without spaces (\alpha-ray) is not treated as subtraction."""
     html = r"<div>发射 \alpha-ray 粒子</div>"
     assert _convert_dollar_to_mathjax(html) == r"<div>发射 \(\alpha\)-ray 粒子</div>"
+
+
+def test_convert_block_mathjax_whitespace():
+    assert _convert_dollar_to_mathjax("$$   $$") == "$$   $$"
+    assert _convert_dollar_to_mathjax("$$\n\t$$") == "$$\n\t$$"
