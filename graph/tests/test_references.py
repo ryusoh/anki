@@ -133,8 +133,8 @@ class TestFindReferences:
             {'guid': 'b', 'deck': 'Test', 'flds': 'f(x)::function of x', 'tags': ''},
         ]
         edges = find_references(notes)
-        a_edges = [e for e in edges if e['source'] == 'a']
-        assert len(a_edges) == 0
+        targeting_a = [e for e in edges if e['target'] == 'a']
+        assert len(targeting_a) == 0
 
 
 class TestFindReferencesForDeck:
@@ -666,3 +666,68 @@ def test_find_references_progress():
         res = find_references(notes, progress_callback=progress_mock)
         assert res == ['edge']
         progress_mock.assert_called_once_with('A', 0, 1, 1)
+
+
+def test_word_boundary_blocks_mid_word_latin_matches():
+    notes = [
+        {'guid': 'gator', 'deck': 'English', 'flds': 'gator::alligator short', 'tags': ''},
+        {'guid': 'nav', 'deck': 'English', 'flds': 'navigator::one who navigates', 'tags': ''},
+        {'guid': 'der', 'deck': 'English', 'flds': 'derogatory::showing disrespect', 'tags': ''},
+        {
+            'guid': 'seen',
+            'deck': 'English',
+            'flds': 'spotted::saw a gator in the river',
+            'tags': '',
+        },
+    ]
+    edges = find_references(notes)
+    pairs = {(e['source'], e['target']) for e in edges}
+    assert ('nav', 'gator') not in pairs
+    assert ('der', 'gator') not in pairs
+    assert ('seen', 'gator') in pairs
+
+
+def test_example_feedback_edge_dropped_for_word_and_sentence():
+    notes = [
+        {
+            'guid': 'word',
+            'deck': '言語\x1f日語',
+            'flds': 'あなた::この本、あなたにあげます。',
+            'tags': '',
+        },
+        {
+            'guid': 'sent',
+            'deck': '言語\x1f日語',
+            'flds': 'この本、あなたにあげます。::I will give you this book.',
+            'tags': '',
+        },
+    ]
+    edges = find_references(notes)
+    pairs = {(e['source'], e['target']): e['type'] for e in edges}
+    assert pairs.get(('sent', 'word')) == 'front_in_front'
+    assert ('word', 'sent') not in pairs
+
+
+def test_cjk_stop_subphrases_and_japanese_punctuation_filtered():
+    from graph.references import _prepare_note_fields
+
+    notes = [
+        {'guid': 'jp1', 'flds': '名刺（お渡し）します。::business card', 'tags': ''},
+    ]
+    fields = _prepare_note_fields(notes, '言語\x1f日語')
+    raw = fields[0]['subphrases_raw']
+    assert '名刺' in raw
+    assert 'します' not in raw
+    assert 'します。' not in raw
+
+
+def test_find_references_incremental_passes_deck_name():
+    notes = [
+        {'guid': 'jp1', 'flds': '名刺（ab）します。::business card', 'tags': ''},
+        {'guid': 'jp2', 'flds': '他のカード::ab します。', 'tags': ''},
+    ]
+    with patch(
+        'graph.references._prepare_note_fields', wraps=graph.references._prepare_note_fields
+    ) as spy:
+        find_references_incremental(notes, {'jp1'}, '言語\x1f日語')
+    spy.assert_called_once_with(notes, '言語\x1f日語')

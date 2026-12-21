@@ -4,10 +4,14 @@ Builder module for Anki knowledge graph.
 Builds directed graphs from notes and computes PageRank.
 """
 
+import logging
+
 import networkx as nx
 
 from graph.parser import get_front_field, group_by_deck
 from graph.references import find_references
+
+logger = logging.getLogger(__name__)
 
 
 def build_graph(
@@ -94,15 +98,15 @@ def build_graph(
     return G
 
 
-def _compute_pagerank(G, alpha=0.85, max_iter=100, tol=1e-06):
+def _compute_pagerank(G, alpha=0.85, max_iter=500, tol=1e-12):
     """
     Compute PageRank for a graph.
 
     Args:
         G: networkx.DiGraph
         alpha: Damping factor (default: 0.85)
-        max_iter: Maximum iterations (default: 100)
-        tol: Tolerance (default: 1e-06)
+        max_iter: Maximum iterations (default: 500)
+        tol: Per-node convergence tolerance (default: 1e-12)
 
     Returns:
         dict: {node_id: pagerank_score}
@@ -113,8 +117,43 @@ def _compute_pagerank(G, alpha=0.85, max_iter=100, tol=1e-06):
     try:
         pagerank = nx.pagerank(G, weight='weight', alpha=alpha, max_iter=max_iter, tol=tol)
     except nx.PowerIterationFailedConvergence:
-        # If PageRank doesn't converge, use uniform distribution
+        logger.warning(
+            'PageRank failed to converge (%d nodes, max_iter=%d, tol=%g); '
+            'falling back to uniform distribution.',
+            len(G.nodes()),
+            max_iter,
+            tol,
+        )
         pagerank = {node: 1.0 / len(G.nodes()) for node in G.nodes()}
+
+    return pagerank
+
+
+def compute_per_deck_pagerank(G, alpha=0.85, max_iter=500, tol=1e-12):
+    """
+    Compute PageRank independently for each deck subgraph so scores sum to 1.0 per deck.
+
+    Args:
+        G: networkx.DiGraph with a ``deck`` attribute on nodes
+        alpha: Damping factor (default: 0.85)
+        max_iter: Maximum iterations (default: 500)
+        tol: Per-node convergence tolerance (default: 1e-12)
+
+    Returns:
+        dict: {node_id: pagerank_score}
+    """
+    if len(G.nodes()) == 0:
+        return {}
+
+    decks = {}
+    for node_id, data in G.nodes(data=True):
+        deck = data.get('deck', 'Unknown')
+        decks.setdefault(deck, []).append(node_id)
+
+    pagerank = {}
+    for node_ids in decks.values():
+        subgraph = G.subgraph(node_ids)
+        pagerank.update(_compute_pagerank(subgraph, alpha=alpha, max_iter=max_iter, tol=tol))
 
     return pagerank
 

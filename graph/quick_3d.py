@@ -53,7 +53,7 @@ def main():
             {
                 'id': node_id,
                 'label': front,
-                'pagerank': round(pagerank, 6),
+                'pagerank': round(pagerank, 10),
                 'size': min(3, max(0.5, pagerank * 100)),
                 'color': (
                     '#00ff88' if pagerank > 0.01 else '#00a8ff' if pagerank > 0.001 else '#888888'

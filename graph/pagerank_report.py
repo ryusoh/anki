@@ -23,6 +23,54 @@ BASE = ANKI_ADDONS_DIR
 GRAPH_FILE = BASE / 'graph/graph_data.json'
 HISTORY_FILE = BASE / 'graph/history_data.json'
 OUTPUT_DIR = BASE / 'data/pagerank'
+LABEL_TRUNCATE_LEN = 60
+
+
+def _format_deck_name(deck):
+    """Replace Anki's internal nested-deck separator with ``::``."""
+    return deck.replace('\x1f', '::')
+
+
+def _collapse_whitespace(text):
+    """Collapse newlines and repeated whitespace into single spaces."""
+    return ' '.join(text.split())
+
+
+def _escape_markdown_cell(text):
+    """Escape text for safe inclusion inside a Markdown table cell."""
+    text = _collapse_whitespace(text)
+    return text.replace('|', '\\|').replace('<', '&lt;').replace('>', '&gt;')
+
+
+def _escape_markdown_item(text):
+    """Escape text for safe inclusion as a Markdown bullet list item."""
+    text = _collapse_whitespace(text)
+    text = re.sub(r'([\\`*_\[\]<>|])', r'\\\1', text)
+    if text.startswith(('#', '-', '+')):
+        text = '\\' + text
+    return text
+
+
+def _deduplicate_concepts(connected):
+    """Deduplicate connected notes by normalized front text, skipping truncated labels."""
+    unique_concepts = []
+    seen_concepts = set()
+    collapsed = 0
+    for c in connected:
+        front = c['front']
+        if len(front) >= LABEL_TRUNCATE_LEN:
+            unique_concepts.append(c)
+            continue
+        concept = _normalize_concept(front)
+        if not concept:
+            unique_concepts.append(c)
+            continue
+        if concept in seen_concepts:
+            collapsed += 1
+            continue
+        seen_concepts.add(concept)
+        unique_concepts.append(c)
+    return unique_concepts, collapsed
 
 
 def _normalize_concept(text):
@@ -55,16 +103,43 @@ def build_link_counts(links):
     return counts
 
 
+def _format_connected_section(connected, top_n):
+    """Sort, deduplicate, and format the connected-notes Markdown table."""
+    connected.sort(key=lambda c: (-c['pagerank'], -c['links_in'], c['front'], c['id']))
+    connected, collapsed = _deduplicate_concepts(connected)
+
+    heading = f'### Top {top_n} Connected (by PageRank' if top_n else '### Connected (by PageRank'
+    if collapsed:
+        noun = 'duplicate' if collapsed == 1 else 'duplicates'
+        heading += f', {collapsed} {noun} collapsed'
+    heading += ')\n'
+
+    if top_n:
+        connected = connected[:top_n]
+
+    lines = [
+        heading,
+        '| # | Front | PageRank | In-Links | Out-Links |',
+        '|---|-------|----------|----------|-----------|',
+    ]
+    for i, c in enumerate(connected, 1):
+        pr = f"{c['pagerank']:.8f}"
+        front = _escape_markdown_cell(c['front'])
+        lines.append(f'| {i} | {front} | {pr} | {c["links_in"]} | {c["links_out"]} |')
+    lines.append('')
+    return lines
+
+
 def generate_report(date, card_ids, nodes_by_id, link_counts, top_n=None):
     """Generate markdown report for a single day, or all time top N."""
-    # Collect reviewed cards with their data
-    cards = []
+    # Collect reviewed notes with their data
+    notes = []
     for cid in card_ids:
         node = nodes_by_id.get(cid)
         if not node:
             continue
         c_links = link_counts.get(cid, {'in': 0, 'out': 0})
-        cards.append(
+        notes.append(
             {
                 'id': cid,
                 'front': node.get('label', node.get('l', '')),
@@ -78,58 +153,31 @@ def generate_report(date, card_ids, nodes_by_id, link_counts, top_n=None):
 
     # Group by deck
     by_deck = defaultdict(list)
-    for c in cards:
-        by_deck[c['deck']].append(c)
+    for note in notes:
+        by_deck[note['deck']].append(note)
 
     # Build markdown
     if top_n:
-        lines = [f'# PageRank Report — All Time Top {top_n} ({len(cards)} total cards in graph)\n']
+        lines = [f'# PageRank Report — All Time Top {top_n} ({len(notes)} total notes in graph)\n']
     else:
-        lines = [f'# PageRank Report — {date} ({len(cards)} cards reviewed)\n']
+        lines = [f'# PageRank Report — {date} ({len(notes)} notes reviewed)\n']
+    lines.append('_Per-deck PageRank (sums to 1.0 within each deck)._\n')
 
     for deck in sorted(by_deck.keys()):
-        deck_cards = by_deck[deck]
-        connected = [c for c in deck_cards if c['links_total'] > 0]
-        isolated = [c for c in deck_cards if c['links_total'] == 0]
+        deck_notes = by_deck[deck]
+        connected = [n for n in deck_notes if n['links_total'] > 0]
+        isolated = [n for n in deck_notes if n['links_total'] == 0]
 
-        lines.append(f'## {deck} ({len(deck_cards)} cards)\n')
+        lines.append(f'## {_format_deck_name(deck)} ({len(deck_notes)} notes)\n')
 
         if connected:
-            connected.sort(key=lambda c: c['pagerank'], reverse=True)
-
-            # Deduplicate by concept
-            unique_concepts = []
-            seen_concepts = set()
-            for c in connected:
-                concept = _normalize_concept(c['front'])
-                if not concept:
-                    # If normalization results in empty string, keep original but don't dedup
-                    unique_concepts.append(c)
-                    continue
-                if concept not in seen_concepts:
-                    seen_concepts.add(concept)
-                    unique_concepts.append(c)
-            connected = unique_concepts
-
-            if top_n:
-                connected = connected[:top_n]
-                lines.append(f'### Top {top_n} Connected (by PageRank)\n')
-            else:
-                lines.append('### Connected (by PageRank)\n')
-
-            lines.append('| # | Front | PageRank | In-Links | Out-Links |')
-            lines.append('|---|-------|----------|----------|-----------|')
-            for i, c in enumerate(connected, 1):
-                pr = f"{c['pagerank']:.6f}"
-                front = c['front'].replace('|', '\\|')
-                lines.append(f'| {i} | {front} | {pr} | {c["links_in"]} | {c["links_out"]} |')
-            lines.append('')
+            lines.extend(_format_connected_section(connected, top_n))
 
         if isolated and not top_n:
-            isolated.sort(key=lambda c: c['front'])
+            isolated.sort(key=lambda n: (n['front'], n['id']))
             lines.append('### Isolated (no connections)\n')
-            for c in isolated:
-                lines.append(f'- {c["front"]}')
+            for n in isolated:
+                lines.append(f'- {_escape_markdown_item(n["front"])}')
             lines.append('')
 
     return '\n'.join(lines)

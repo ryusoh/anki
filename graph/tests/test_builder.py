@@ -355,3 +355,46 @@ def test_missing_coverage_builder2():
         refs = []
         G = build_graph(notes, refs, with_anonymization=True)
         assert G.nodes['guid3']['tags'] == ''
+
+
+def test_compute_pagerank_warns_on_non_convergence(caplog):
+    import logging
+    from unittest.mock import patch
+
+    import networkx as nx
+
+    from graph.builder import _compute_pagerank
+
+    G = nx.DiGraph()
+    G.add_node('a')
+    G.add_node('b')
+    with (
+        caplog.at_level(logging.WARNING, logger='graph.builder'),
+        patch('networkx.pagerank', side_effect=nx.PowerIterationFailedConvergence(500)),
+    ):
+        scores = _compute_pagerank(G)
+
+    assert scores == {'a': 0.5, 'b': 0.5}
+    assert any('failed to converge' in rec.message for rec in caplog.records)
+
+
+def test_compute_per_deck_pagerank_sums_to_one_per_deck():
+    import networkx as nx
+
+    from graph.builder import compute_per_deck_pagerank
+
+    assert compute_per_deck_pagerank(nx.DiGraph()) == {}
+
+    G = nx.DiGraph()
+    G.add_node('a1', deck='A')
+    G.add_node('a2', deck='A')
+    G.add_edge('a1', 'a2', weight=2.0)
+    G.add_node('b1', deck='B')
+    G.add_node('b2', deck='B')
+    G.add_node('b3', deck='B')
+    G.add_edge('b1', 'b2', weight=1.0)
+    G.add_edge('b2', 'b3', weight=1.0)
+
+    scores = compute_per_deck_pagerank(G)
+    assert abs(scores['a1'] + scores['a2'] - 1.0) < 1e-9
+    assert abs(scores['b1'] + scores['b2'] + scores['b3'] - 1.0) < 1e-9

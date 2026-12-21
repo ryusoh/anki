@@ -29,4 +29,4 @@
 
 ## Archived research & completed specs
 
-Point-in-time investigation notes, historical snapshots, and implemented design specs live under `docs/research/` (`project-handover.md`, `git-ignore-audit.md`, `graph-merger-tdd.md`, `terminal-calendar-ranges.md`, `precommit-speed.md`, `auto-itaigi-spec.md`, `free-tts-apis.md`, `free-tts-services-spec.md`).
+Point-in-time investigation notes, historical snapshots, and implemented design specs live under `docs/research/` (`project-handover.md`, `git-ignore-audit.md`, `graph-merger-tdd.md`, `terminal-calendar-ranges.md`, `precommit-speed.md`, `auto-itaigi-spec.md`, `free-tts-apis.md`, `free-tts-services-spec.md`, `pagerank-pipeline-audit.md`).

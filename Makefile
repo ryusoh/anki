@@ -208,6 +208,7 @@ graph-local:
 	@echo "📊 Exporting local private graph data..."
 	@python3 graph/export_data.py all
 	@python3 graph/export_history.py
+	@python3 graph/pagerank_report.py
 
 graph-local-prompt:
 	@echo ""

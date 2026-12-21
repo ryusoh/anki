@@ -593,3 +593,104 @@ def test_export_data_full_rebuild_public():
                         with patch('graph.export_data.save_cache'):
                             with patch('gzip.open', mock_open(read_data=json.dumps(test_notes))):
                                 main()
+
+
+def test_find_changed_notes_sample_arg_mismatch():
+    cache = {'version': 4, 'sample_arg': '2000', 'decks': {}}
+    assert graph.export_data.find_changed_notes([], cache, sample_arg='all') is None
+
+
+def test_recompute_node_pageranks_per_deck_and_precision():
+    nodes = [
+        {'id': 'a1', 'deck': 'A', 'pagerank': 0.0, 'size': 0.5},
+        {'id': 'a2', 'deck': 'A', 'pagerank': 0.0, 'size': 0.5},
+        {'id': 'b1', 'deck': 'B', 'pagerank': 0.0, 'size': 0.5},
+        {'id': 'b2', 'deck': 'B', 'pagerank': 0.0, 'size': 0.5},
+    ]
+    links = [
+        {'source': 'a1', 'target': 'a2', 'weight': 1.0},
+        {'source': 'b1', 'target': 'b2', 'weight': 1.0},
+    ]
+    graph.export_data._recompute_node_pageranks(nodes, links, is_public=False)
+
+    assert abs(nodes[0]['pagerank'] + nodes[1]['pagerank'] - 1.0) < 1e-8
+    assert abs(nodes[2]['pagerank'] + nodes[3]['pagerank'] - 1.0) < 1e-8
+    assert nodes[1]['pagerank'] > nodes[0]['pagerank']
+
+
+def test_recompute_node_pageranks_public_and_empty():
+    graph.export_data._recompute_node_pageranks([], [], is_public=True)
+    nodes = [
+        {'id': 'a1', 'd': 'A', 'p': 0.0, 's': 0.5},
+        {'id': 'a2', 'd': 'A', 'p': 0.0, 's': 0.5},
+    ]
+    links = [{'s': 'a1', 't': 'a2', 'w': 1.0}]
+    graph.export_data._recompute_node_pageranks(nodes, links, is_public=True)
+    assert abs(nodes[0]['p'] + nodes[1]['p'] - 1.0) < 1e-8
+    assert nodes[1]['p'] > nodes[0]['p']
+
+
+def test_save_cache_persists_sample_arg():
+    m = mock_open()
+    with patch('builtins.open', m):
+        graph.export_data.save_cache(
+            [{'guid': 'abc', 'deck': 'D1'}], 1, 0, output_file='out.json', sample_arg='all'
+        )
+    written = ''.join(call.args[0] for call in m().write.call_args_list)
+    assert '"sample_arg": "all"' in written
+
+
+def test_export_data_incremental_rebuilds_deck_on_df_shift_and_recomputes_pr():
+    test_notes = [
+        {'guid': f'N{i}', 'deck': 'Deck A', 'flds': f'word{i}\x1fback', 'mod': 1} for i in range(50)
+    ]
+    existing_nodes = [
+        {
+            'id': f'N{i}',
+            'label': f'word{i}',
+            'deck': 'Deck A',
+            'pagerank': 0.000001,
+            'size': 0.5,
+            'x': 0,
+            'y': 0,
+            'z': 0,
+        }
+        for i in range(49)
+    ]
+    existing_data = json.dumps(
+        {'nodes': existing_nodes, 'links': [{'source': 'N0', 'target': 'N1', 'weight': 1.0}]}
+    )
+    changes = {'Deck A': {'new_guids': {'N49'}, 'modified_guids': set(), 'removed_guids': set()}}
+    cache = {
+        'version': 4,
+        'sample_arg': 'all',
+        'decks': {'Deck A': {f'N{i}': 'fp' for i in range(49)}},
+    }
+    written_buf = []
+
+    def fake_open(path, mode='r', *args, **kwargs):
+        handle = mock_open(read_data=existing_data)()
+        if 'w' in mode:
+            handle.write.side_effect = written_buf.append
+        return handle
+
+    with (
+        patch('sys.argv', ['export_data.py', 'all']),
+        patch('pathlib.Path.exists', return_value=True),
+        patch('graph.export_data.load_cache', return_value=cache),
+        patch('graph.export_data.find_changed_notes', return_value=changes),
+        patch('gzip.open', mock_open(read_data=json.dumps(test_notes))),
+        patch('builtins.open', side_effect=fake_open),
+        patch(
+            'graph.references.find_references_for_deck_only',
+            return_value=[{'source': 'N49', 'target': 'N0', 'weight': 2.0}],
+        ) as mock_full_deck,
+        patch('graph.export_data.save_cache'),
+    ):
+        main()
+
+    mock_full_deck.assert_called_once()
+    saved = json.loads(''.join(written_buf))
+    by_id = {n['id']: n for n in saved['nodes']}
+    assert abs(sum(n['pagerank'] for n in saved['nodes']) - 1.0) < 1e-6
+    assert by_id['N0']['pagerank'] > by_id['N1']['pagerank']

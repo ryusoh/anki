@@ -84,7 +84,7 @@ def export_graph(sample_size):
                 'id': node_id,
                 'label': strip_html(data.get('front', 'Unknown')),
                 'deck': data.get('deck', 'Unknown'),
-                'pagerank': round(data.get('pagerank', 0), 6),
+                'pagerank': round(data.get('pagerank', 0), 10),
                 'size': min(3, max(0.5, data.get('pagerank', 0) * 100)),
             }
         )

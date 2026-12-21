@@ -25,7 +25,9 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from graph._paths import ANKI_ADDONS_DIR
-from graph.builder import build_graph
+from graph.builder import build_graph, compute_per_deck_pagerank
+
+PAGERANK_DECIMALS = 10
 
 BASE = ANKI_ADDONS_DIR
 NOTES_FILE = BASE / 'data/cloudflare/collection/notes.json.gz'
@@ -87,7 +89,41 @@ def load_cache():
     return None
 
 
-def save_cache(notes, node_count, link_count, output_file=None):
+def _node_size(pagerank):
+    """Scale node display size from a PageRank score."""
+    return min(3, max(0.5, pagerank * 100))
+
+
+def _recompute_node_pageranks(nodes, links, is_public=False):
+    """Recompute per-deck PageRank across ``nodes``/``links`` and update node dicts in place."""
+    if not nodes:
+        return
+
+    import networkx as nx
+
+    G = nx.DiGraph()
+    for nd in nodes:
+        G.add_node(nd['id'], deck=nd.get('deck', nd.get('d', 'Unknown')))
+    for lk in links:
+        src = lk.get('source', lk.get('s'))
+        tgt = lk.get('target', lk.get('t'))
+        if src in G and tgt in G:
+            G.add_edge(src, tgt, weight=lk.get('weight', lk.get('w', 1.0)))
+
+    scores = compute_per_deck_pagerank(G)
+    for nd in nodes:
+        score = scores.get(nd['id'], 0.0)
+        rounded = round(score, PAGERANK_DECIMALS)
+        size = _node_size(score)
+        if is_public:
+            nd['p'] = rounded
+            nd['s'] = round(size, 2)
+        else:
+            nd['pagerank'] = rounded
+            nd['size'] = size
+
+
+def save_cache(notes, node_count, link_count, output_file=None, sample_arg=None):
     """Save cache with guid→fingerprint mapping per deck."""
     deck_data = {}
     for note in notes:
@@ -105,11 +141,13 @@ def save_cache(notes, node_count, link_count, output_file=None):
     }
     if output_file:
         cache['output_file'] = str(output_file)
+    if sample_arg is not None:
+        cache['sample_arg'] = str(sample_arg)
     with open(CACHE_FILE, 'w') as f:
         json.dump(cache, f)
 
 
-def find_changed_notes(notes, cache, output_file=None):
+def find_changed_notes(notes, cache, output_file=None, sample_arg=None):
     """
     Compare current notes against cache to find exactly which notes changed per deck.
 
@@ -121,10 +159,14 @@ def find_changed_notes(notes, cache, output_file=None):
     if not cache or cache.get('version') != 4:
         return None  # full rebuild
 
-    # Invalidate cache if it was built for a different output file
+    # Invalidate cache if it was built for a different output file or sample size
     if output_file:
         cached_output = cache.get('output_file')
         if cached_output and str(output_file) != cached_output:
+            return None  # full rebuild
+    if sample_arg is not None:
+        cached_sample = cache.get('sample_arg')
+        if cached_sample is not None and str(sample_arg) != str(cached_sample):
             return None  # full rebuild
 
     # Build current guid→fingerprint per deck
@@ -379,7 +421,9 @@ def main():
     # --- Incremental check ---
     cache = load_cache() if not force_full else None
     changes = (
-        find_changed_notes(sample_notes, cache, output_file=str(OUTPUT_FILE)) if cache else None
+        find_changed_notes(sample_notes, cache, output_file=str(OUTPUT_FILE), sample_arg=arg)
+        if cache
+        else None
     )
 
     if changes is not None and len(changes) == 0 and OUTPUT_FILE.exists():
@@ -391,7 +435,11 @@ def main():
 
     if changes is not None and OUTPUT_FILE.exists():
         from graph.parser import get_front_field
-        from graph.references import find_references_incremental
+        from graph.references import (
+            _MAX_DF_RATIO,
+            find_references_for_deck_only,
+            find_references_incremental,
+        )
 
         # Collect all changed guids (new + modified + removed) across all decks
         all_changed_guids = set()
@@ -427,73 +475,88 @@ def main():
         notes_by_guid = {n['guid']: n for n in sample_notes}
 
         # Process each changed deck
+        cached_decks = cache.get('decks', {}) if cache else {}
+        node_deck_by_id = {nd['id']: nd.get('deck', nd.get('d')) for nd in kept_nodes}
         t1 = time.time()
         for deck, ch in changes.items():
             changed_guids = ch['new_guids'] | ch['modified_guids']
-            if not changed_guids:
-                continue
-
-            # Get ALL notes in this deck for reference scanning
             all_deck_notes = [n for n in sample_notes if n.get('deck') == deck]
-
-            # Find references involving changed notes only
-            print(
-                f'  Scanning refs for {len(changed_guids)} changed notes in "{deck}" ({len(all_deck_notes)} total)...'
+            old_deck_len = len(cached_decks.get(deck, {}))
+            new_deck_len = len(all_deck_notes)
+            df_cutoff_shifted = int(old_deck_len * _MAX_DF_RATIO) != int(
+                new_deck_len * _MAX_DF_RATIO
             )
-            new_edges = find_references_incremental(all_deck_notes, changed_guids, deck)
 
-            # Add new nodes with existing positions as hint (place near deck centroid)
-            # Find centroid of existing nodes in this deck
-            deck_existing = [nd for nd in kept_nodes if nd.get('deck', nd.get('d')) == deck]
-            if deck_existing:
-                cx = float(np.mean([nd.get('x', 0) for nd in deck_existing]))
-                cy = float(np.mean([nd.get('y', 0) for nd in deck_existing]))
-                cz = float(np.mean([nd.get('z', 0) for nd in deck_existing]))
+            if df_cutoff_shifted:
+                # Deck crossed a DF threshold bucket; refresh all edges in this deck.
+                deck_ids = {nid for nid, d in node_deck_by_id.items() if d == deck}
+                kept_links = [
+                    lk
+                    for lk in kept_links
+                    if lk.get('source', lk.get('s')) not in deck_ids
+                    and lk.get('target', lk.get('t')) not in deck_ids
+                ]
+                print(
+                    f'  Rebuilding all refs for "{deck}" ({new_deck_len} notes, DF cutoff changed)...'
+                )
+                new_edges = find_references_for_deck_only(all_deck_notes, deck)
+            elif changed_guids:
+                # Find references involving changed notes only
+                print(
+                    f'  Scanning refs for {len(changed_guids)} changed notes in "{deck}" ({new_deck_len} total)...'
+                )
+                new_edges = find_references_incremental(all_deck_notes, changed_guids, deck)
             else:
-                cx, cy, cz = 0.0, 0.0, 0.0
+                new_edges = []
 
-            # Compute average pagerank for the deck as default
-            deck_pageranks = [nd.get('pagerank', nd.get('p', 0)) for nd in deck_existing]
-            avg_pr = float(np.mean(deck_pageranks)) if deck_pageranks else 1e-5
-
-            for guid in changed_guids:
-                note = notes_by_guid.get(guid)
-                if not note:
-                    continue
-                front = get_front_field(note)
-                label = "" if is_public else strip_html(front)
-                # Place near centroid with small random offset
-                offset = 20
-                x = cx + (np.random.random() - 0.5) * offset
-                y = cy + (np.random.random() - 0.5) * offset
-                z = cz + (np.random.random() - 0.5) * offset
-
-                if is_public:
-                    kept_nodes.append(
-                        {
-                            'id': guid,
-                            'l': label,
-                            'd': deck,
-                            'p': round(avg_pr, 6),
-                            's': round(min(3, max(0.5, avg_pr * 100)), 2),
-                            'x': int(x),
-                            'y': int(y),
-                            'z': int(z),
-                        }
-                    )
+            if changed_guids:
+                # Add new nodes with existing positions as hint (place near deck centroid)
+                deck_existing = [nd for nd in kept_nodes if nd.get('deck', nd.get('d')) == deck]
+                if deck_existing:
+                    cx = float(np.mean([nd.get('x', 0) for nd in deck_existing]))
+                    cy = float(np.mean([nd.get('y', 0) for nd in deck_existing]))
+                    cz = float(np.mean([nd.get('z', 0) for nd in deck_existing]))
                 else:
-                    kept_nodes.append(
-                        {
-                            'id': guid,
-                            'label': label,
-                            'deck': deck,
-                            'pagerank': round(avg_pr, 6),
-                            'size': min(3, max(0.5, avg_pr * 100)),
-                            'x': round(x, 2),
-                            'y': round(y, 2),
-                            'z': round(z, 2),
-                        }
-                    )
+                    cx, cy, cz = 0.0, 0.0, 0.0
+
+                for guid in changed_guids:
+                    note = notes_by_guid.get(guid)
+                    if not note:
+                        continue
+                    front = get_front_field(note)
+                    label = "" if is_public else strip_html(front)
+                    offset = 20
+                    x = cx + (np.random.random() - 0.5) * offset
+                    y = cy + (np.random.random() - 0.5) * offset
+                    z = cz + (np.random.random() - 0.5) * offset
+
+                    if is_public:
+                        kept_nodes.append(
+                            {
+                                'id': guid,
+                                'l': label,
+                                'd': deck,
+                                'p': 0.0,
+                                's': 0.5,
+                                'x': int(x),
+                                'y': int(y),
+                                'z': int(z),
+                            }
+                        )
+                    else:
+                        kept_nodes.append(
+                            {
+                                'id': guid,
+                                'label': label,
+                                'deck': deck,
+                                'pagerank': 0.0,
+                                'size': 0.5,
+                                'x': round(x, 2),
+                                'y': round(y, 2),
+                                'z': round(z, 2),
+                            }
+                        )
+                    node_deck_by_id[guid] = deck
 
             # Add new edges
             for e in new_edges:
@@ -513,11 +576,15 @@ def main():
         print(f'  Incremental build in {time.time() - t1:.1f}s')
         nodes = kept_nodes
         links = kept_links
+        print('Recomputing per-deck PageRank...')
+        t_pr = time.time()
+        _recompute_node_pageranks(nodes, links, is_public=is_public)
+        print(f'  PageRank recomputed in {time.time() - t_pr:.1f}s')
     else:
         # Full rebuild
         print('Building graph (full)...')
         t1 = time.time()
-        graph = build_graph(sample_notes, with_pagerank=True, progress_callback=deck_progress)
+        graph = build_graph(sample_notes, with_pagerank=False, progress_callback=deck_progress)
         t_graph = time.time() - t1
         print(f'  Graph: {len(graph.nodes())} nodes, {len(graph.edges())} edges ({t_graph:.1f}s)')
 
@@ -536,14 +603,15 @@ def main():
                 progress_bar(i + 1, len(graph.nodes()), 'Nodes')
             x, y, z = layout.get(node_id, (0, 0, 0))
             label = "" if is_public else strip_html(ndata.get('front', 'Unknown'))
+            pr = ndata.get('pagerank', 0)
             if is_public:
                 nodes.append(
                     {
                         'id': node_id,
                         'l': label,
                         'd': ndata.get('deck', 'Unknown'),
-                        'p': round(ndata.get('pagerank', 0), 6),
-                        's': round(min(3, max(0.5, ndata.get('pagerank', 0) * 100)), 2),
+                        'p': round(pr, PAGERANK_DECIMALS),
+                        's': round(_node_size(pr), 2),
                         'x': int(x),
                         'y': int(y),
                         'z': int(z),
@@ -555,8 +623,8 @@ def main():
                         'id': node_id,
                         'label': label,
                         'deck': ndata.get('deck', 'Unknown'),
-                        'pagerank': round(ndata.get('pagerank', 0), 6),
-                        'size': min(3, max(0.5, ndata.get('pagerank', 0) * 100)),
+                        'pagerank': round(pr, PAGERANK_DECIMALS),
+                        'size': _node_size(pr),
                         'x': round(x, 2),
                         'y': round(y, 2),
                         'z': round(z, 2),
@@ -574,6 +642,11 @@ def main():
                 for s, t, d in graph.edges(data=True)
             ]
 
+        print('Computing per-deck PageRank...')
+        t_pr = time.time()
+        _recompute_node_pageranks(nodes, links, is_public=is_public)
+        print(f'  PageRank computed in {time.time() - t_pr:.1f}s')
+
     print(f'Writing {len(nodes)} nodes, {len(links)} links...')
     t2 = time.time()
     with open(OUTPUT_FILE, 'w', encoding='utf-8') as f:
@@ -581,7 +654,9 @@ def main():
     print(f'  Written in {time.time() - t2:.1f}s')
 
     if not is_public:
-        save_cache(sample_notes, len(nodes), len(links), output_file=str(OUTPUT_FILE))
+        save_cache(
+            sample_notes, len(nodes), len(links), output_file=str(OUTPUT_FILE), sample_arg=arg
+        )
 
     print(f'Done — {OUTPUT_FILE}')
     print(f'  {len(nodes)} nodes, {len(links)} links')

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
+import argparse
 import gzip
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # Allow running this script directly (python3 graph/export_history.py).
@@ -15,6 +16,7 @@ NOTES_FILE = BASE / 'data/anki/notes.json.gz'
 CARDS_FILE = BASE / 'data/anki/cards.json.gz'
 REVIEWS_DIR = BASE / 'data/anki/reviews'
 OUTPUT_FILE = BASE / 'graph/history_data.json'
+ANKI_ROLLOVER_HOUR = 4
 
 
 def _load_guid_nid_mapping():
@@ -37,15 +39,23 @@ def _load_cid_nid_mapping():
     return cid_to_nid
 
 
-def _process_reviews(review_files, cid_to_nid, nid_to_guid):
+def _is_review_entry(rev):
+    """Return False for manual reschedules and zero-ease revlog records."""
+    return rev.get('type') != 4 and rev.get('ease') != 0
+
+
+def _process_reviews(review_files, cid_to_nid, nid_to_guid, rollover_hour=ANKI_ROLLOVER_HOUR):
     history = {}
+    rollover_offset = timedelta(hours=rollover_hour)
     for rf in review_files:
         with gzip.open(rf, 'rt') as f:
             reviews = json.load(f)
             for rev in reviews:
+                if not _is_review_entry(rev):
+                    continue
                 cid = rev['cid']
                 ts = rev['id'] / 1000
-                dt = datetime.fromtimestamp(ts)
+                dt = datetime.fromtimestamp(ts) - rollover_offset
                 date_str = dt.strftime('%Y-%m-%d')
                 nid = cid_to_nid.get(cid)
                 if nid:
@@ -59,7 +69,22 @@ def _process_reviews(review_files, cid_to_nid, nid_to_guid):
     return history
 
 
-def export_history():
+def export_history(is_public=None, rollover_hour=None):
+    parser = argparse.ArgumentParser(description='Export Anki review history by day')
+    parser.add_argument('--public', action='store_true', help='Save to history_data_public.json')
+    parser.add_argument(
+        '--rollover-hour',
+        type=int,
+        default=ANKI_ROLLOVER_HOUR,
+        help=f'Local hour when a new Anki day begins (default: {ANKI_ROLLOVER_HOUR})',
+    )
+    args = parser.parse_args()
+
+    if is_public is None:
+        is_public = args.public
+    if rollover_hour is None:
+        rollover_hour = args.rollover_hour
+
     print("🚀 Loading mapping data...")
     guid_to_nid = _load_guid_nid_mapping()
     nid_to_guid = {nid: guid for guid, nid in guid_to_nid.items()}
@@ -68,24 +93,23 @@ def export_history():
     print(f"   Mapped {len(nid_to_guid)} notes and {len(cid_to_nid)} cards.")
 
     review_files = sorted(list(REVIEWS_DIR.glob("*.json.gz")))
-    print(f"   Processing {len(review_files)} review partitions...")
+    print(
+        f"   Processing {len(review_files)} review partitions (rollover={rollover_hour:02d}:00)..."
+    )
 
-    history = _process_reviews(review_files, cid_to_nid, nid_to_guid)
+    history = _process_reviews(review_files, cid_to_nid, nid_to_guid, rollover_hour=rollover_hour)
 
     sorted_dates = sorted(history.keys())
-    export_data = {"dates": sorted_dates, "history": {d: list(history[d]) for d in sorted_dates}}
+    export_data = {"dates": sorted_dates, "history": {d: sorted(history[d]) for d in sorted_dates}}
 
-    import sys
-
-    is_public = '--public' in sys.argv
     if is_public:
-        OUTPUT_FILE = BASE / 'graph/history_data_public.json'
+        output_file = BASE / 'graph/history_data_public.json'
         print("💡 Public Mode: Saving to history_data_public.json")
     else:
-        OUTPUT_FILE = BASE / 'graph/history_data.json'
+        output_file = BASE / 'graph/history_data.json'
 
-    print(f"💾 Saving to {OUTPUT_FILE}...")
-    with open(OUTPUT_FILE, 'w') as f:
+    print(f"💾 Saving to {output_file}...")
+    with open(output_file, 'w') as f:
         json.dump(export_data, f, separators=(',', ':'))
     print("✅ Done!")
 
