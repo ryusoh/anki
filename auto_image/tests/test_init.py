@@ -1,13 +1,5 @@
 import os
-import sys
 from unittest.mock import MagicMock, call, patch
-
-# Mock aqt before import
-sys.modules['aqt'] = MagicMock()
-sys.modules['aqt.gui_hooks'] = MagicMock()
-sys.modules['aqt.editor'] = MagicMock()
-sys.modules['aqt.utils'] = MagicMock()
-sys.modules['aqt.mw'] = MagicMock()
 
 import auto_image
 from auto_image import (
@@ -33,13 +25,15 @@ def _make_editor(fields=None, field_names=None, add_mode=False):
 class TestApplyImage:
     def setup_method(self):
         _image_cache.clear()
-        sys.modules['aqt.utils'].tooltip.reset_mock()
 
     def test_empty_text_shows_tooltip(self):
         editor = _make_editor()
-        with patch("auto_image.clean_html_text", return_value=""):
+        with (
+            patch("auto_image.clean_html_text", return_value=""),
+            patch("auto_image.tooltip") as mock_tooltip,
+        ):
             _apply_image(editor, "")
-        sys.modules['aqt.utils'].tooltip.assert_called()
+        mock_tooltip.assert_called()
 
     def _std_patches(self, urls=None, img_html=None):
         """Context managers for standard _apply_image mocking."""
@@ -56,9 +50,9 @@ class TestApplyImage:
     def test_no_back_field_shows_tooltip(self):
         editor = _make_editor(field_names=["Front", "Reading"])
         p = self._std_patches()
-        with p[0], p[1], p[2], p[3], p[4]:
+        with p[0], p[1], p[2], p[3], p[4], patch("auto_image.tooltip") as mock_tooltip:
             _apply_image(editor, "cat")
-        tooltip_calls = [str(c) for c in sys.modules['aqt.utils'].tooltip.call_args_list]
+        tooltip_calls = [str(c) for c in mock_tooltip.call_args_list]
         assert any("Back" in c for c in tooltip_calls)
 
     def test_no_image_found_shows_tooltip(self):
@@ -66,9 +60,10 @@ class TestApplyImage:
         with (
             patch("auto_image.clean_html_text", return_value="asjdflk"),
             patch("auto_image.fetch_image_results", return_value=[]),
+            patch("auto_image.tooltip") as mock_tooltip,
         ):
             _apply_image(editor, "asjdflk")
-        tooltip_calls = [str(c) for c in sys.modules['aqt.utils'].tooltip.call_args_list]
+        tooltip_calls = [str(c) for c in mock_tooltip.call_args_list]
         assert any("No image found" in c for c in tooltip_calls)
 
     def test_search_failure_shows_distinct_tooltip(self):
@@ -76,9 +71,10 @@ class TestApplyImage:
         with (
             patch("auto_image.clean_html_text", return_value="cat"),
             patch("auto_image.fetch_image_results", return_value=None),
+            patch("auto_image.tooltip") as mock_tooltip,
         ):
             _apply_image(editor, "cat")
-        tooltip_calls = [str(c) for c in sys.modules['aqt.utils'].tooltip.call_args_list]
+        tooltip_calls = [str(c) for c in mock_tooltip.call_args_list]
         assert any("search failed" in c for c in tooltip_calls)
 
     def test_appends_image_to_back_field_plain(self):
@@ -136,7 +132,6 @@ class TestApplyImage:
 class TestCycleImages:
     def setup_method(self):
         _image_cache.clear()
-        sys.modules['aqt.utils'].tooltip.reset_mock()
 
     def _patches(self, urls):
         return (
@@ -257,7 +252,6 @@ class TestCycleImages:
 class TestSaveToMedia:
     def setup_method(self):
         _image_cache.clear()
-        sys.modules['aqt.utils'].tooltip.reset_mock()
 
     def test_uses_filename_returned_by_write_data(self):
         """Anki truncates long media names and appends a hash; the img src
@@ -324,9 +318,10 @@ class TestSaveToMedia:
                 return_value=["https://a.com/1", "https://b.com/2"],
             ),
             patch("auto_image.download_image", return_value=None),
+            patch("auto_image.tooltip") as mock_tooltip,
         ):
             _apply_image(editor, "cat")
-        tooltip_calls = [str(c) for c in sys.modules['aqt.utils'].tooltip.call_args_list]
+        tooltip_calls = [str(c) for c in mock_tooltip.call_args_list]
         assert any("image" in c.lower() for c in tooltip_calls)
 
 
@@ -358,8 +353,9 @@ class TestOnSelectionResult:
 class TestUseFrontField:
     def test_no_front_field_shows_tooltip(self):
         editor = _make_editor(field_names=["Question", "Answer"])
-        _use_front_field(editor)
-        sys.modules['aqt.utils'].tooltip.assert_called()
+        with patch("auto_image.tooltip") as mock_tooltip:
+            _use_front_field(editor)
+        mock_tooltip.assert_called()
 
     def test_uses_front_field_content(self):
         editor = _make_editor(fields=["cat", ""], field_names=["Front", "Back"])

@@ -1,12 +1,5 @@
 import os
-import sys
 from unittest.mock import MagicMock, patch
-
-# Mock aqt before import
-sys.modules['aqt'] = MagicMock()
-sys.modules['aqt.gui_hooks'] = MagicMock()
-sys.modules['aqt.editor'] = MagicMock()
-sys.modules['aqt.utils'] = MagicMock()
 
 import auto_wiktionary
 from auto_wiktionary import (
@@ -20,9 +13,12 @@ from auto_wiktionary import (
 
 def test_apply_wiktionary_no_text():
     editor = MagicMock()
-    with patch("auto_wiktionary.clean_html_text", return_value=""):
+    with (
+        patch("auto_wiktionary.clean_html_text", return_value=""),
+        patch("auto_wiktionary.tooltip") as mock_tooltip,
+    ):
         _apply_wiktionary(editor, "")
-    assert sys.modules['aqt.utils'].tooltip.called
+    assert mock_tooltip.called
 
 
 def test_apply_wiktionary_no_back_field():
@@ -34,9 +30,10 @@ def test_apply_wiktionary_no_back_field():
         patch("auto_wiktionary.detect_language", return_value="en"),
         patch("auto_wiktionary.fetch_wiktionary_html", return_value="html"),
         patch("auto_wiktionary.parse_wiktionary_html", return_value="parsed"),
+        patch("auto_wiktionary.tooltip") as mock_tooltip,
     ):
         _apply_wiktionary(editor, "test")
-    assert sys.modules['aqt.utils'].tooltip.called
+    assert mock_tooltip.called
 
 
 def test_apply_wiktionary_success():
@@ -49,11 +46,12 @@ def test_apply_wiktionary_success():
         patch("auto_wiktionary.detect_language", return_value="en"),
         patch("auto_wiktionary.fetch_wiktionary_html", return_value="html"),
         patch("auto_wiktionary.parse_wiktionary_html", return_value="parsed_html"),
+        patch("auto_wiktionary.tooltip") as mock_tooltip,
     ):
         _apply_wiktionary(editor, "test")
     assert "parsed_html" in editor.note.fields[1]
     assert editor.loadNoteKeepingFocus.called
-    assert sys.modules['aqt.utils'].tooltip.called
+    assert mock_tooltip.called
 
 
 def test_on_auto_wiktionary_no_note():
@@ -93,8 +91,9 @@ def test_use_front_field_no_front_field():
     editor = MagicMock()
     editor.note = MagicMock()
     editor.note.keys.return_value = ["NotFront"]
-    _use_front_field(editor)
-    assert sys.modules['aqt.utils'].tooltip.called
+    with patch("auto_wiktionary.tooltip") as mock_tooltip:
+        _use_front_field(editor)
+    assert mock_tooltip.called
 
 
 def test_use_front_field_success():
@@ -118,9 +117,10 @@ def test_apply_wiktionary_unsupported_language():
     with (
         patch("auto_wiktionary.clean_html_text", return_value="test"),
         patch("auto_wiktionary.detect_language", return_value="unsupported"),
+        patch("auto_wiktionary.tooltip") as mock_tooltip,
     ):
         _apply_wiktionary(editor, "test")
-    assert sys.modules['aqt.utils'].tooltip.called
+    assert mock_tooltip.called
 
 
 def test_apply_wiktionary_no_html_found():
@@ -129,9 +129,10 @@ def test_apply_wiktionary_no_html_found():
         patch("auto_wiktionary.clean_html_text", return_value="test"),
         patch("auto_wiktionary.detect_language", return_value="en"),
         patch("auto_wiktionary.fetch_wiktionary_html", return_value=""),
+        patch("auto_wiktionary.tooltip") as mock_tooltip,
     ):
         _apply_wiktionary(editor, "test")
-    assert sys.modules['aqt.utils'].tooltip.called
+    assert mock_tooltip.called
 
 
 def test_apply_wiktionary_parse_failure():
@@ -141,9 +142,10 @@ def test_apply_wiktionary_parse_failure():
         patch("auto_wiktionary.detect_language", return_value="en"),
         patch("auto_wiktionary.fetch_wiktionary_html", return_value="html"),
         patch("auto_wiktionary.parse_wiktionary_html", return_value=""),
+        patch("auto_wiktionary.tooltip") as mock_tooltip,
     ):
         _apply_wiktionary(editor, "test")
-    assert sys.modules['aqt.utils'].tooltip.called
+    assert mock_tooltip.called
 
 
 def test_apply_wiktionary_exception():
