@@ -147,7 +147,7 @@ def compute_per_deck_pagerank(G, alpha=0.85, max_iter=500, tol=1e-12):
 
     decks = {}
     for node_id, data in G.nodes(data=True):
-        deck = data.get('deck', 'Unknown')
+        deck = data.get('deck') or 'Unknown'
         decks.setdefault(deck, []).append(node_id)
 
     pagerank = {}

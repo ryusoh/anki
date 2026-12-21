@@ -43,17 +43,17 @@ def test_find_changed_notes():
     assert graph.export_data.find_changed_notes(notes, {'version': 3}) is None
     assert (
         graph.export_data.find_changed_notes(
-            notes, {'version': 4, 'output_file': 'other.json'}, output_file='test.json'
+            notes, {'version': 5, 'output_file': 'other.json'}, output_file='test.json'
         )
         is None
     )
 
-    cache = {'version': 4, 'decks': {'D1': {'1': 'somehash1', '2': 'somehash2'}}}
+    cache = {'version': 5, 'decks': {'D1': {'1': 'somehash1', '2': 'somehash2'}}}
     with patch('graph.export_data.note_fingerprint', side_effect=['somehash1', 'somehash2']):
         changes_match = graph.export_data.find_changed_notes(notes, cache)
         assert len(changes_match) == 0
 
-    cache2 = {'version': 4, 'decks': {'D1': {'1': 'oldhash1', '3': 'oldhash3'}}}
+    cache2 = {'version': 5, 'decks': {'D1': {'1': 'oldhash1', '3': 'oldhash3'}}}
     with patch('graph.export_data.note_fingerprint', side_effect=['newhash1', 'somehash2']):
         changes_mod = graph.export_data.find_changed_notes(notes, cache2)
         assert 'D1' in changes_mod
@@ -113,17 +113,17 @@ def test_find_changed_notes():
     assert graph.export_data.find_changed_notes(notes, {'version': 3}) is None
     assert (
         graph.export_data.find_changed_notes(
-            notes, {'version': 4, 'output_file': 'other.json'}, output_file='test.json'
+            notes, {'version': 5, 'output_file': 'other.json'}, output_file='test.json'
         )
         is None
     )
 
-    cache = {'version': 4, 'decks': {'D1': {'1': 'somehash1', '2': 'somehash2'}}}
+    cache = {'version': 5, 'decks': {'D1': {'1': 'somehash1', '2': 'somehash2'}}}
     with patch('graph.export_data.note_fingerprint', side_effect=['somehash1', 'somehash2']):
         changes_match = graph.export_data.find_changed_notes(notes, cache)
         assert len(changes_match) == 0
 
-    cache2 = {'version': 4, 'decks': {'D1': {'1': 'oldhash1', '3': 'oldhash3'}}}
+    cache2 = {'version': 5, 'decks': {'D1': {'1': 'oldhash1', '3': 'oldhash3'}}}
     with patch('graph.export_data.note_fingerprint', side_effect=['newhash1', 'somehash2']):
         changes_mod = graph.export_data.find_changed_notes(notes, cache2)
         assert 'D1' in changes_mod
@@ -274,15 +274,15 @@ def test_deck_progress_truncates(capsys):
 def test_find_changed_notes_different_output_file():
     from graph.export_data import find_changed_notes
 
-    cache = {'version': 4, 'output_file': 'some_file.json', 'decks': {}}
+    cache = {'version': 5, 'output_file': 'some_file.json', 'decks': {}}
     assert find_changed_notes([], cache, output_file='other_file.json') is None
 
 
 def test_find_changed_notes_cache_version_mismatch():
     from graph.export_data import find_changed_notes
 
-    cache = {'version': 3, 'decks': {}}
-    assert find_changed_notes([], cache) is None
+    assert find_changed_notes([], {'version': 3, 'decks': {}}) is None
+    assert find_changed_notes([], {'version': 4, 'decks': {}}) is None
 
 
 def test_compute_deck_layout_single_node():
@@ -420,7 +420,7 @@ def test_save_cache():
 def test_find_changed_notes_all_changes():
     from graph.export_data import find_changed_notes
 
-    cache = {'version': 4, 'decks': {'D1': {'1': 'a', '2': 'b'}, 'D2': {'3': 'c'}}}
+    cache = {'version': 5, 'decks': {'D1': {'1': 'a', '2': 'b'}, 'D2': {'3': 'c'}}}
     notes = [{'guid': '1', 'deck': 'D1'}, {'guid': '4', 'deck': 'D1'}]
 
     with patch('graph.export_data.note_fingerprint', return_value='z'):
@@ -437,7 +437,7 @@ def test_find_changed_notes_all_changes():
 def test_find_changed_notes_no_changes():
     from graph.export_data import find_changed_notes
 
-    cache = {'version': 4, 'decks': {'D1': {'1': 'z'}}}
+    cache = {'version': 5, 'decks': {'D1': {'1': 'z'}}}
     notes = [{'guid': '1', 'deck': 'D1'}]
     with patch('graph.export_data.note_fingerprint', return_value='z'):
         changes = find_changed_notes(notes, cache)
@@ -596,8 +596,10 @@ def test_export_data_full_rebuild_public():
 
 
 def test_find_changed_notes_sample_arg_mismatch():
-    cache = {'version': 4, 'sample_arg': '2000', 'decks': {}}
+    cache = {'version': 5, 'sample_arg': '2000', 'decks': {}}
     assert graph.export_data.find_changed_notes([], cache, sample_arg='all') is None
+    cache_missing = {'version': 5, 'decks': {}}
+    assert graph.export_data.find_changed_notes([], cache_missing, sample_arg='all') is None
 
 
 def test_recompute_node_pageranks_per_deck_and_precision():
@@ -638,11 +640,13 @@ def test_save_cache_persists_sample_arg():
         )
     written = ''.join(call.args[0] for call in m().write.call_args_list)
     assert '"sample_arg": "all"' in written
+    assert f'"version": {graph.export_data.CACHE_VERSION}' in written
 
 
 def test_export_data_incremental_rebuilds_deck_on_df_shift_and_recomputes_pr():
     test_notes = [
-        {'guid': f'N{i}', 'deck': 'Deck A', 'flds': f'word{i}\x1fback', 'mod': 1} for i in range(50)
+        {'guid': f'N{i}', 'deck': 'Deck A', 'flds': f'word{i}\x1fback', 'mod': 1}
+        for i in range(550)
     ]
     existing_nodes = [
         {
@@ -655,16 +659,16 @@ def test_export_data_incremental_rebuilds_deck_on_df_shift_and_recomputes_pr():
             'y': 0,
             'z': 0,
         }
-        for i in range(49)
+        for i in range(549)
     ]
     existing_data = json.dumps(
         {'nodes': existing_nodes, 'links': [{'source': 'N0', 'target': 'N1', 'weight': 1.0}]}
     )
-    changes = {'Deck A': {'new_guids': {'N49'}, 'modified_guids': set(), 'removed_guids': set()}}
+    changes = {'Deck A': {'new_guids': {'N549'}, 'modified_guids': set(), 'removed_guids': set()}}
     cache = {
-        'version': 4,
+        'version': 5,
         'sample_arg': 'all',
-        'decks': {'Deck A': {f'N{i}': 'fp' for i in range(49)}},
+        'decks': {'Deck A': {f'N{i}': 'fp' for i in range(549)}},
     }
     written_buf = []
 
@@ -683,7 +687,7 @@ def test_export_data_incremental_rebuilds_deck_on_df_shift_and_recomputes_pr():
         patch('builtins.open', side_effect=fake_open),
         patch(
             'graph.references.find_references_for_deck_only',
-            return_value=[{'source': 'N49', 'target': 'N0', 'weight': 2.0}],
+            return_value=[{'source': 'N549', 'target': 'N0', 'weight': 2.0}],
         ) as mock_full_deck,
         patch('graph.export_data.save_cache'),
     ):
@@ -694,3 +698,69 @@ def test_export_data_incremental_rebuilds_deck_on_df_shift_and_recomputes_pr():
     by_id = {n['id']: n for n in saved['nodes']}
     assert abs(sum(n['pagerank'] for n in saved['nodes']) - 1.0) < 1e-6
     assert by_id['N0']['pagerank'] > by_id['N1']['pagerank']
+
+
+def test_export_data_incremental_no_df_rebuild_below_floor():
+    test_notes = [
+        {'guid': f'N{i}', 'deck': 'Deck A', 'flds': f'word{i}\x1fback', 'mod': 1} for i in range(50)
+    ]
+    existing_nodes = [
+        {
+            'id': f'N{i}',
+            'label': f'word{i}',
+            'deck': 'Deck A',
+            'pagerank': 0.01,
+            'size': 1.0,
+            'x': 0,
+            'y': 0,
+            'z': 0,
+        }
+        for i in range(49)
+    ]
+    existing_data = json.dumps({'nodes': existing_nodes, 'links': []})
+    changes = {'Deck A': {'new_guids': {'N49'}, 'modified_guids': set(), 'removed_guids': set()}}
+    cache = {
+        'version': 5,
+        'sample_arg': 'all',
+        'decks': {'Deck A': {f'N{i}': 'fp' for i in range(49)}},
+    }
+
+    with (
+        patch('sys.argv', ['export_data.py', 'all']),
+        patch('pathlib.Path.exists', return_value=True),
+        patch('graph.export_data.load_cache', return_value=cache),
+        patch('graph.export_data.find_changed_notes', return_value=changes),
+        patch('gzip.open', mock_open(read_data=json.dumps(test_notes))),
+        patch('builtins.open', mock_open(read_data=existing_data)),
+        patch('graph.references.find_references_for_deck_only') as mock_full_deck,
+        patch('graph.references.find_references_incremental', return_value=[]) as mock_inc,
+        patch('graph.export_data.save_cache'),
+    ):
+        main()
+
+    mock_full_deck.assert_not_called()
+    mock_inc.assert_called_once()
+
+
+def test_export_data_public_never_writes_private_cache():
+    test_notes = [{'guid': 'N1', 'deck': 'Deck A', 'flds': 'front\x1fback', 'mod': 123}]
+    mock_graph = MagicMock()
+    nodes_list = MockList(['N1'])
+    nodes_list._data = [('N1', {'front': 'front', 'deck': 'Deck A', 'pagerank': 0.5})]
+    mock_graph.nodes = nodes_list
+    edges_list = MockList([])
+    edges_list._data = []
+    mock_graph.edges = edges_list
+
+    with (
+        patch('sys.argv', ['export_data.py', '--full', '--public']),
+        patch('pathlib.Path.exists', return_value=True),
+        patch('builtins.open', mock_open()),
+        patch('graph.export_data.build_graph', return_value=mock_graph),
+        patch('graph.export_data.compute_layout', return_value={'N1': (1.0, 2.0, 3.0)}),
+        patch('graph.export_data.save_cache') as mock_save_cache,
+        patch('gzip.open', mock_open(read_data=json.dumps(test_notes))),
+    ):
+        main()
+
+    mock_save_cache.assert_not_called()

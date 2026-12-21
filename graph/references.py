@@ -49,8 +49,14 @@ MIN_FRONT_LENGTH = 2
 # 2.0 means the term appears in at most ~13% of cards in the deck.
 _MIN_IDF = 2.0
 
-# Delimiters for splitting front fields into sub-phrases
-_SPLIT_RE = re.compile(r'[()（）\[\]【】:：\-—–/|,，;；""\"\'?？。！？!、・]')
+# Structural variant/gloss delimiters (excludes '-', "'", ',', '，', '、', '・')
+_SPLIT_RE = re.compile(r'[()（）\[\]【】:：—–/|;；""\"?？。！？!]')
+
+# Parenthetical sense disambiguators stripped before English sub-phrase splitting
+_PAREN_RE = re.compile(r'\([^)]*\)|（[^）]*）')
+
+# Skip sub-phrase extraction on list/dialogue cards with too many fragments
+_MAX_SUBPHRASES_PER_NOTE = 3
 
 # Common Japanese polite/auxiliary sentence-ending fragments that slip under the DF cap
 _CJK_STOP_SUBPHRASES = frozenset(
@@ -64,6 +70,12 @@ _CJK_STOP_SUBPHRASES = frozenset(
         'ている',
         'ていた',
         'ていて',
+        'あります',
+        'ありません',
+        'ありました',
+        'います',
+        'いません',
+        'いました',
         'ない',
         'ある',
         'いる',
@@ -91,18 +103,25 @@ _MAX_DF_RATIO = 0.02
 _LARGE_DECK_THRESHOLD = 2000
 
 
-def _is_ascii_alnum(ch):
-    """Return True for ASCII letters and digits."""
-    return ch.isascii() and ch.isalnum()
+def max_allowed_df(num_notes):
+    """Return the maximum document frequency allowed for a pattern in a deck."""
+    return max(10, int(num_notes * _MAX_DF_RATIO))
+
+
+def _is_word_char(ch):
+    """Return True for non-CJK alphanumeric word characters (Latin, digits, Greek, etc.)."""
+    if ch.isascii():
+        return ch.isalnum()
+    return ch.isalnum() and not _CJK_RE.match(ch)
 
 
 def _has_valid_boundaries(text, start, end, pattern):
-    """Reject mid-word substring hits when the pattern edge is ASCII alphanumeric."""
+    """Reject mid-word substring hits when the pattern edge is a non-CJK word character."""
     if not pattern:
         return False
-    if _is_ascii_alnum(pattern[0]) and start > 0 and _is_ascii_alnum(text[start - 1]):
+    if _is_word_char(pattern[0]) and start > 0 and _is_word_char(text[start - 1]):
         return False
-    if _is_ascii_alnum(pattern[-1]) and end < len(text) and _is_ascii_alnum(text[end]):
+    if _is_word_char(pattern[-1]) and end < len(text) and _is_word_char(text[end]):
         return False
     return True
 
@@ -120,20 +139,24 @@ def _contains_bounded(text, pattern):
     return False
 
 
+_FRONT_EDGE_TYPES = frozenset({'front_in_front', 'subphrase_in_front'})
+_BACK_EDGE_TYPES = frozenset({'front_in_back', 'subphrase_in_back'})
+
+
 def _drop_example_feedback_edges(edges, front_len_by_guid):
-    """Drop ``A -> B`` back-edges when ``B -> A`` is a ``front_in_front`` edge and B is longer."""
-    front_in_front_pairs = {
-        (e['source'], e['target']) for e in edges if e['type'] == 'front_in_front'
+    """Drop ``A -> B`` back-edges when ``B -> A`` is a front-match edge and B is longer."""
+    front_match_pairs = {
+        (e['source'], e['target']) for e in edges if e['type'] in _FRONT_EDGE_TYPES
     }
-    if not front_in_front_pairs:
+    if not front_match_pairs:
         return edges
 
     return [
         e
         for e in edges
         if not (
-            e['type'] == 'front_in_back'
-            and (e['target'], e['source']) in front_in_front_pairs
+            e['type'] in _BACK_EDGE_TYPES
+            and (e['target'], e['source']) in front_match_pairs
             and front_len_by_guid.get(e['target'], 0) > front_len_by_guid.get(e['source'], 0)
         )
     ]
@@ -150,24 +173,21 @@ def _normalize(text):
     return text
 
 
-def _tokenize_front(front_norm):
-    """Extract candidate sub-phrases from a front field.
-
-    Strips cloze markers, then splits on structural delimiters.
-    Requires sub-phrases to be at least 2 characters to avoid
-    single-char substring noise. IDF filtering happens later.
-    """
-    # Strip cloze syntax before splitting — otherwise ":" in {{c1::answer}}
-    # produces garbage fragments like "{{c1" and "answer}}"
+def _tokenize_front(front_norm, is_english=False):
+    """Extract candidate sub-phrases from a front field."""
     text = _CLOZE_RE.sub('', front_norm).strip()
-    tokens = set()
+    if is_english:
+        text = re.sub(r'\s+', ' ', _PAREN_RE.sub(' ', text)).strip()
     parts = _SPLIT_RE.split(text)
+    cleaned = []
     for part in parts:
         p = part.strip()
         if not p or p == front_norm or len(p) < _MIN_SUBPHRASE_LEN:
             continue
-        tokens.add(p)
-    return tokens
+        cleaned.append(p)
+    if len(cleaned) > _MAX_SUBPHRASES_PER_NOTE:
+        return set()
+    return set(cleaned)
 
 
 def _compute_df(note_fields):
@@ -226,12 +246,17 @@ def _prepare_note_fields(notes, deck_name=""):
     or Latin sub-phrases (those without any CJK characters) are excluded.
     """
     is_cjk_deck = any(k in deck_name for k in ['日語', '粤語', '呉語', '台語'])
+    is_english = '英語' in deck_name
 
     result = []
     for note in notes:
         front_norm = _normalize(get_front_field(note))
         other_norm = _normalize(get_other_fields_text(note))
-        raw_tokens = _tokenize_front(front_norm) if len(front_norm) >= MIN_FRONT_LENGTH else set()
+        raw_tokens = (
+            _tokenize_front(front_norm, is_english=is_english)
+            if len(front_norm) >= MIN_FRONT_LENGTH
+            else set()
+        )
 
         if is_cjk_deck:
             # Drop sub-phrases that contain no CJK characters or are common grammar endings
@@ -250,23 +275,25 @@ def _prepare_note_fields(notes, deck_name=""):
                 'match_front': True,  # whether to match the full front
             }
         )
+
+    # Full-front ownership: sub-phrases must not hijack another card's full front.
+    full_fronts = {nf['front'] for nf in result if nf['front_len'] >= MIN_FRONT_LENGTH}
+    for nf in result:
+        nf['subphrases_raw'] = {t for t in nf['subphrases_raw'] if t not in full_fronts}
+
     return result
 
 
 def _apply_df_filter(note_fields, df):
     """Filter sub-phrases by Max Document Frequency limit. Mutates in place."""
-    N = len(note_fields)
-    # A term must not appear in more than 2% of the deck (min 10 cards for small decks)
-    max_allowed_df = max(10, int(N * _MAX_DF_RATIO))
+    cutoff = max_allowed_df(len(note_fields))
 
     for nf in note_fields:
         # Only allow the full front to act as a hyperlink if it's not overly common
-        nf['match_front'] = df.get(nf['front'], 0) <= max_allowed_df
+        nf['match_front'] = df.get(nf['front'], 0) <= cutoff
 
         nf['subphrases'] = [
-            sp
-            for sp in nf['subphrases_raw']
-            if df.get(sp, 0) <= max_allowed_df and sp != nf['front']
+            sp for sp in nf['subphrases_raw'] if df.get(sp, 0) <= cutoff and sp != nf['front']
         ]
 
 
@@ -489,33 +516,32 @@ def _find_refs_bruteforce(note_fields, deck_name):
             if edge_key in seen_edges:
                 continue
 
+            best_weight = -1.0
+            best_etype = None
             for pattern, is_sub in patterns:
                 if _contains_bounded(tgt['front'], pattern):
-                    seen_edges.add(edge_key)
                     etype = _edge_type(True, is_sub)
-                    edges.append(
-                        {
-                            'source': tgt['guid'],  # Text owner (citing card)
-                            'target': src['guid'],  # Pattern owner (cited card)
-                            'type': etype,
-                            'weight': EDGE_WEIGHTS[etype],
-                            'deck': deck_name,
-                        }
-                    )
-                    break
+                    weight = EDGE_WEIGHTS[etype]
                 elif _contains_bounded(tgt['other'], pattern):
-                    seen_edges.add(edge_key)
                     etype = _edge_type(False, is_sub)
-                    edges.append(
-                        {
-                            'source': tgt['guid'],  # Text owner (citing card)
-                            'target': src['guid'],  # Pattern owner (cited card)
-                            'type': etype,
-                            'weight': EDGE_WEIGHTS[etype],
-                            'deck': deck_name,
-                        }
-                    )
-                    break
+                    weight = EDGE_WEIGHTS[etype]
+                else:
+                    continue
+                if weight > best_weight:
+                    best_weight = weight
+                    best_etype = etype
+
+            if best_etype is not None:
+                seen_edges.add(edge_key)
+                edges.append(
+                    {
+                        'source': tgt['guid'],  # Text owner (citing card)
+                        'target': src['guid'],  # Pattern owner (cited card)
+                        'type': best_etype,
+                        'weight': best_weight,
+                        'deck': deck_name,
+                    }
+                )
 
     return edges
 
@@ -536,9 +562,14 @@ def find_references_incremental(all_deck_notes, changed_guids, deck_name):
     Returns:
         List of edge dicts involving at least one changed node
     """
-    if not HAS_AHO or len(all_deck_notes) < 2:
-        # Fallback: just do full rebuild for this deck
-        return find_references_for_deck_only(all_deck_notes, deck_name)
+    if len(all_deck_notes) < 2 or not changed_guids:
+        return []
+
+    if not HAS_AHO:
+        full_edges = find_references_for_deck_only(all_deck_notes, deck_name)
+        return [
+            e for e in full_edges if e['source'] in changed_guids or e['target'] in changed_guids
+        ]
 
     all_fields = _prepare_note_fields(all_deck_notes, deck_name)
 
@@ -574,47 +605,40 @@ def find_references_incremental(all_deck_notes, changed_guids, deck_name):
     return _drop_example_feedback_edges(edges, front_len_by_guid)
 
 
-def _scan_field_matches(
-    text, tgt_guid, in_front, automaton, guid_by_pattern, deck_name, edges, seen_edges, skip_targets
-):
-    """Scan one field string with boundary checks and append unseen edges."""
+def _collect_field_matches(text, tgt_guid, in_front, automaton, guid_by_pattern, best):
+    """Scan one field string with boundary checks and record highest-weight match per target."""
     for end_idx, matched in automaton.iter(text):
         start = end_idx - len(matched) + 1
         if not _has_valid_boundaries(text, start, end_idx + 1, matched):
             continue
         for src_guid, is_sub in guid_by_pattern[matched]:
-            if src_guid == tgt_guid or src_guid in skip_targets:
+            if src_guid == tgt_guid:
                 continue
-            edge_key = (tgt_guid, src_guid)
-            if edge_key not in seen_edges:
-                seen_edges.add(edge_key)
-                etype = _edge_type(in_front, is_sub)
-                edges.append(
-                    {
-                        'source': tgt_guid,  # Text owner (citing card)
-                        'target': src_guid,  # Pattern owner (cited card)
-                        'type': etype,
-                        'weight': EDGE_WEIGHTS[etype],
-                        'deck': deck_name,
-                    }
-                )
+            etype = _edge_type(in_front, is_sub)
+            weight = EDGE_WEIGHTS[etype]
+            prev = best.get(src_guid)
+            if prev is None or weight > prev[0]:
+                best[src_guid] = (weight, etype)
 
 
-def _scan_target(tgt, automaton, guid_by_pattern, deck_name, edges, seen_edges):
-    """Scan a single target note against an automaton, appending found edges."""
+def _scan_target(tgt, automaton, guid_by_pattern, deck_name, edges, seen_edges=None):
+    """Scan a single target note against an automaton, appending best edge per cited note."""
     tgt_guid = tgt['guid']
-    _scan_field_matches(
-        tgt['front'], tgt_guid, True, automaton, guid_by_pattern, deck_name, edges, seen_edges, ()
-    )
-    matched_in_front = {ek[1] for ek in seen_edges if ek[0] == tgt_guid}
-    _scan_field_matches(
-        tgt['other'],
-        tgt_guid,
-        False,
-        automaton,
-        guid_by_pattern,
-        deck_name,
-        edges,
-        seen_edges,
-        matched_in_front,
-    )
+    best = {}
+    _collect_field_matches(tgt['front'], tgt_guid, True, automaton, guid_by_pattern, best)
+    _collect_field_matches(tgt['other'], tgt_guid, False, automaton, guid_by_pattern, best)
+    for src_guid, (weight, etype) in best.items():
+        edge_key = (tgt_guid, src_guid)
+        if seen_edges is not None:
+            if edge_key in seen_edges:
+                continue
+            seen_edges.add(edge_key)
+        edges.append(
+            {
+                'source': tgt_guid,  # Text owner (citing card)
+                'target': src_guid,  # Pattern owner (cited card)
+                'type': etype,
+                'weight': weight,
+                'deck': deck_name,
+            }
+        )

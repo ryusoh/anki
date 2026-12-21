@@ -433,8 +433,10 @@ class MockAutomaton:
 
     def iter(self, string):
         for word, value in self.words.items():
-            if word in string:
-                yield (string.find(word) + len(word) - 1, value)
+            pos = string.find(word)
+            while pos != -1:
+                yield (pos + len(word) - 1, value)
+                pos = string.find(word, pos + 1)
 
     def __len__(self):
         return len(self.words)
@@ -442,15 +444,27 @@ class MockAutomaton:
 
 @pytest.fixture(autouse=True)
 def mock_ahocorasick():
+    prev_sys_mod = sys.modules.get('ahocorasick')
+    has_attr = hasattr(graph.references, 'ahocorasick')
+    prev_ref_attr = getattr(graph.references, 'ahocorasick', None)
+    prev_has_aho = graph.references.HAS_AHO
+
     mock_aho = MagicMock()
     mock_aho.Automaton = MockAutomaton
     sys.modules['ahocorasick'] = mock_aho
     graph.references.ahocorasick = mock_aho
     graph.references.HAS_AHO = True
     yield
-    del sys.modules['ahocorasick']
-    delattr(graph.references, 'ahocorasick')
-    graph.references.HAS_AHO = False
+
+    if prev_sys_mod is None:
+        sys.modules.pop('ahocorasick', None)
+    else:
+        sys.modules['ahocorasick'] = prev_sys_mod
+    if has_attr:
+        graph.references.ahocorasick = prev_ref_attr
+    elif hasattr(graph.references, 'ahocorasick'):
+        delattr(graph.references, 'ahocorasick')
+    graph.references.HAS_AHO = prev_has_aho
 
 
 def test_find_refs_aho():
@@ -731,3 +745,178 @@ def test_find_references_incremental_passes_deck_name():
     ) as spy:
         find_references_incremental(notes, {'jp1'}, '言語\x1f日語')
     spy.assert_called_once_with(notes, '言語\x1f日語')
+
+
+def test_english_parenthetical_stripped_but_non_english_kept():
+    en_notes = [
+        {'guid': 'hooch', 'deck': '言語\x1f英語', 'flds': 'hooch (house)::liquor', 'tags': ''},
+        {
+            'guid': 'big',
+            'deck': '言語\x1f英語',
+            'flds': 'mansion::big house on the hill',
+            'tags': '',
+        },
+    ]
+    assert find_references(en_notes) == []
+
+    fin_notes = [
+        {'guid': 'grp', 'deck': '金融', 'flds': '群 (group)::algebraic structure', 'tags': ''},
+        {'guid': 'ab', 'deck': '金融', 'flds': 'abelian::abelian group', 'tags': ''},
+    ]
+    pairs = {(e['source'], e['target']) for e in find_references(fin_notes)}
+    assert ('ab', 'grp') in pairs
+
+
+def test_no_split_on_hyphen_apostrophe_or_comma_and_max_subphrase_cap():
+    notes = [
+        {'guid': 'hyph', 'deck': '言語\x1f英語', 'flds': 'house-to-house::combat', 'tags': ''},
+        {'guid': 'apos', 'deck': '言語\x1f英語', 'flds': "men's room::restroom", 'tags': ''},
+        {'guid': 'big', 'deck': '言語\x1f英語', 'flds': 'big house::three men walked', 'tags': ''},
+    ]
+    assert find_references(notes) == []
+
+    wu_list = [
+        {
+            'guid': 'list',
+            'deck': '言語\x1f呉語',
+            'flds': '亲属：太太，老爹，亲娘，阿爷::family',
+            'tags': '',
+        },
+        {'guid': 'wife', 'deck': '言語\x1f呉語', 'flds': '太太::wife', 'tags': ''},
+    ]
+    wu_pairs = {(e['source'], e['target']) for e in find_references(wu_list)}
+    assert ('list', 'wife') in wu_pairs
+    assert ('wife', 'list') not in wu_pairs
+
+    from graph.references import _tokenize_front
+
+    assert _tokenize_front('a1:b2:c3:d4') == set()
+
+
+def test_full_front_ownership_prevents_subphrase_hijack():
+    notes = [
+        {'guid': 'you', 'deck': '言語\x1f日語', 'flds': 'あなた::you', 'tags': ''},
+        {
+            'guid': 'sent',
+            'deck': '言語\x1f日語',
+            'flds': '日本は一夫多妻制ではないんですよ：あなた::ex',
+            'tags': '',
+        },
+        {'guid': 'like', 'deck': '言語\x1f日語', 'flds': 'あなたが好き::i like you', 'tags': ''},
+    ]
+    pairs = {(e['source'], e['target']) for e in find_references(notes)}
+    assert ('like', 'you') in pairs
+    assert ('like', 'sent') not in pairs
+
+
+def test_unicode_word_boundary_blocks_accented_mid_word_match():
+    notes = [
+        {'guid': 'cafe', 'deck': '言語\x1f英語', 'flds': 'café::coffee shop', 'tags': ''},
+        {'guid': 'bad', 'deck': '言語\x1f英語', 'flds': 'decaféinated::no caffeine', 'tags': ''},
+        {'guid': 'ok', 'deck': '言語\x1f英語', 'flds': 'meet::at the café.', 'tags': ''},
+    ]
+    pairs = {(e['source'], e['target']) for e in find_references(notes)}
+    assert ('bad', 'cafe') not in pairs
+    assert ('ok', 'cafe') in pairs
+
+
+def test_scan_target_prefers_higher_weight_front_in_front_over_subphrase():
+    tgt = {'guid': 't1', 'front': 'alpha (beta) test', 'other': ''}
+    automaton = MockAutomaton()
+    automaton.add_word('alpha', 'alpha')
+    automaton.add_word('alpha (beta)', 'alpha (beta)')
+    guid_by_pattern = {
+        'alpha': [('s1', True)],
+        'alpha (beta)': [('s1', False)],
+    }
+    edges = []
+    _scan_target(tgt, automaton, guid_by_pattern, 'Deck', edges)
+    assert len(edges) == 1
+    assert edges[0]['type'] == 'front_in_front'
+    assert edges[0]['weight'] == 3.0
+
+
+def test_scan_target_respects_existing_seen_edges_and_all_occurrences():
+    tgt = {'guid': 't1', 'front': 'navigator saw a gator', 'other': ''}
+    automaton = MockAutomaton()
+    automaton.add_word('gator', 'gator')
+    guid_by_pattern = {'gator': [('s1', False)]}
+    edges = []
+    seen = set()
+    _scan_target(tgt, automaton, guid_by_pattern, 'Deck', edges, seen)
+    assert len(edges) == 1
+    assert ('t1', 's1') in seen
+    # Second call with same seen set skips duplicate
+    _scan_target(tgt, automaton, guid_by_pattern, 'Deck', edges, seen)
+    assert len(edges) == 1
+
+
+def test_subphrase_in_back_feedback_edge_dropped():
+    from graph.references import _drop_example_feedback_edges
+
+    # Directly verify subphrase_in_back -> reverse front_in_front is dropped when B is longer.
+    edges = [
+        {
+            'source': 'sent',
+            'target': 'word',
+            'type': 'front_in_front',
+            'weight': 3.0,
+            'deck': '言語\x1f台語',
+        },
+        {
+            'source': 'word',
+            'target': 'sent',
+            'type': 'subphrase_in_back',
+            'weight': 1.0,
+            'deck': '言語\x1f台語',
+        },
+    ]
+    kept = _drop_example_feedback_edges(edges, {'word': 2, 'sent': 5})
+    assert [(e['source'], e['target']) for e in kept] == [('sent', 'word')]
+
+    # And front_in_back -> reverse subphrase_in_front is dropped when B is longer.
+    notes = [
+        {'guid': 'word', 'deck': '言語\x1f台語', 'flds': '這馬::這馬幾點？', 'tags': ''},
+        {
+            'guid': 'sent',
+            'deck': '言語\x1f台語',
+            'flds': '這馬幾點？::what time is it now?',
+            'tags': '',
+        },
+    ]
+    found = find_references(notes)
+    pairs = {(e['source'], e['target']): e['type'] for e in found}
+    assert pairs.get(('sent', 'word')) in ('front_in_front', 'subphrase_in_front')
+    assert ('word', 'sent') not in pairs
+
+
+def test_max_allowed_df_floor_and_scaling():
+    from graph.references import max_allowed_df
+
+    assert max_allowed_df(0) == 10
+    assert max_allowed_df(549) == 10
+    assert max_allowed_df(550) == 11
+    assert max_allowed_df(50000) == 1000
+
+
+def test_find_references_incremental_no_aho_filters_to_changed_guids():
+    notes = [
+        {'guid': 'a', 'deck': 'English', 'flds': 'alpha::alpha beta', 'tags': ''},
+        {'guid': 'b', 'deck': 'English', 'flds': 'beta::alpha beta', 'tags': ''},
+        {'guid': 'c', 'deck': 'English', 'flds': 'gamma::gamma only', 'tags': ''},
+    ]
+    orig = graph.references.HAS_AHO
+    graph.references.HAS_AHO = False
+    try:
+        edges = find_references_incremental(notes, {'c'}, 'English')
+    finally:
+        graph.references.HAS_AHO = orig
+    assert edges == []
+
+    graph.references.HAS_AHO = False
+    try:
+        edges_a = find_references_incremental(notes, {'a'}, 'English')
+    finally:
+        graph.references.HAS_AHO = orig
+    assert edges_a
+    assert all(e['source'] == 'a' or e['target'] == 'a' for e in edges_a)

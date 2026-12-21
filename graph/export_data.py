@@ -28,6 +28,7 @@ from graph._paths import ANKI_ADDONS_DIR
 from graph.builder import build_graph, compute_per_deck_pagerank
 
 PAGERANK_DECIMALS = 10
+CACHE_VERSION = 5
 
 BASE = ANKI_ADDONS_DIR
 NOTES_FILE = BASE / 'data/cloudflare/collection/notes.json.gz'
@@ -133,7 +134,7 @@ def save_cache(notes, node_count, link_count, output_file=None, sample_arg=None)
         deck_data[deck][note['guid']] = note_fingerprint(note)
 
     cache = {
-        'version': 4,
+        'version': CACHE_VERSION,
         'note_count': len(notes),
         'node_count': node_count,
         'link_count': link_count,
@@ -156,7 +157,7 @@ def find_changed_notes(notes, cache, output_file=None, sample_arg=None):
         dict {deck: {'new_guids': set, 'removed_guids': set, 'modified_guids': set}} otherwise.
         Decks with no changes are omitted.
     """
-    if not cache or cache.get('version') != 4:
+    if not cache or cache.get('version') != CACHE_VERSION:
         return None  # full rebuild
 
     # Invalidate cache if it was built for a different output file or sample size
@@ -166,7 +167,7 @@ def find_changed_notes(notes, cache, output_file=None, sample_arg=None):
             return None  # full rebuild
     if sample_arg is not None:
         cached_sample = cache.get('sample_arg')
-        if cached_sample is not None and str(sample_arg) != str(cached_sample):
+        if cached_sample is None or str(sample_arg) != str(cached_sample):
             return None  # full rebuild
 
     # Build current guid→fingerprint per deck
@@ -436,9 +437,9 @@ def main():
     if changes is not None and OUTPUT_FILE.exists():
         from graph.parser import get_front_field
         from graph.references import (
-            _MAX_DF_RATIO,
             find_references_for_deck_only,
             find_references_incremental,
+            max_allowed_df,
         )
 
         # Collect all changed guids (new + modified + removed) across all decks
@@ -483,9 +484,7 @@ def main():
             all_deck_notes = [n for n in sample_notes if n.get('deck') == deck]
             old_deck_len = len(cached_decks.get(deck, {}))
             new_deck_len = len(all_deck_notes)
-            df_cutoff_shifted = int(old_deck_len * _MAX_DF_RATIO) != int(
-                new_deck_len * _MAX_DF_RATIO
-            )
+            df_cutoff_shifted = max_allowed_df(old_deck_len) != max_allowed_df(new_deck_len)
 
             if df_cutoff_shifted:
                 # Deck crossed a DF threshold bucket; refresh all edges in this deck.

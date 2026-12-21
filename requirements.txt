@@ -2,6 +2,7 @@
 # For knowledge graph building and PageRank analysis
 networkx>=3.0
 scipy>=1.10
+pyahocorasick>=2.0
 
 # TTS engine used by awesome_tts
 edge-tts>=7.0

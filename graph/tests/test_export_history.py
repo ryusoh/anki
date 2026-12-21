@@ -101,3 +101,77 @@ def test_export_history_writes_sorted_deterministic_json(tmp_path):
 
     out = json.loads((graph_dir / 'history_data.json').read_text(encoding='utf-8'))
     assert out == {'dates': ['2026-12-10'], 'history': {'2026-12-10': ['a_guid', 'z_guid']}}
+
+
+def test_export_history_public_custom_rollover_and_missing_mappings(tmp_path):
+    graph_dir = tmp_path / 'graph'
+    anki_dir = tmp_path / 'data' / 'anki'
+    reviews_dir = anki_dir / 'reviews'
+    graph_dir.mkdir(parents=True)
+    reviews_dir.mkdir(parents=True)
+
+    notes_file = anki_dir / 'notes.json.gz'
+    cards_file = anki_dir / 'cards.json.gz'
+    _write_gz(
+        notes_file,
+        [
+            {'id': 1, 'guid': 'g1'},
+            {'id': 2},  # missing guid -> ignored
+        ],
+    )
+    _write_gz(
+        cards_file,
+        [
+            {'id': 10, 'nid': 1},
+            {'id': 20, 'nid': 999},  # unmapped nid -> ignored
+            {'id': 30},  # missing nid -> ignored
+        ],
+    )
+    _write_gz(
+        reviews_dir / '2026-12.json.gz',
+        [
+            {'id': _ms(2026, 12, 10, 2, 0), 'cid': 10, 'type': 1, 'ease': 3},
+            {'id': _ms(2026, 12, 10, 3, 0), 'cid': 20, 'type': 1, 'ease': 3},
+            {'id': _ms(2026, 12, 10, 4, 0), 'cid': 999, 'type': 1, 'ease': 3},
+        ],
+    )
+
+    with (
+        patch.object(export_history, 'BASE', tmp_path),
+        patch.object(export_history, 'NOTES_FILE', notes_file),
+        patch.object(export_history, 'CARDS_FILE', cards_file),
+        patch.object(export_history, 'REVIEWS_DIR', reviews_dir),
+        patch('sys.argv', ['export_history.py', '--public', '--rollover-hour', '0']),
+    ):
+        export_history.export_history()
+
+    out = json.loads((graph_dir / 'history_data_public.json').read_text(encoding='utf-8'))
+    assert out == {'dates': ['2026-12-10'], 'history': {'2026-12-10': ['g1']}}
+
+
+def test_export_history_explicit_kwargs(tmp_path):
+    graph_dir = tmp_path / 'graph'
+    anki_dir = tmp_path / 'data' / 'anki'
+    reviews_dir = anki_dir / 'reviews'
+    graph_dir.mkdir(parents=True)
+    reviews_dir.mkdir(parents=True)
+    notes_file = anki_dir / 'notes.json.gz'
+    cards_file = anki_dir / 'cards.json.gz'
+    _write_gz(notes_file, [{'id': 1, 'guid': 'g1'}])
+    _write_gz(cards_file, [{'id': 10, 'nid': 1}])
+    _write_gz(
+        reviews_dir / '2026-12.json.gz',
+        [{'id': _ms(2026, 12, 10, 2, 0), 'cid': 10, 'type': 1, 'ease': 3}],
+    )
+
+    with (
+        patch.object(export_history, 'BASE', tmp_path),
+        patch.object(export_history, 'NOTES_FILE', notes_file),
+        patch.object(export_history, 'CARDS_FILE', cards_file),
+        patch.object(export_history, 'REVIEWS_DIR', reviews_dir),
+        patch('sys.argv', ['export_history.py']),
+    ):
+        export_history.export_history(is_public=True, rollover_hour=4)
+
+    out = json.loads((graph_dir / 'history_data_public.json').read_text(encoding='utf-8'))
+    assert out == {'dates': ['2026-12-09'], 'history': {'2026-12-09': ['g1']}}

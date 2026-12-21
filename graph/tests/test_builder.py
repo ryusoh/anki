@@ -398,3 +398,37 @@ def test_compute_per_deck_pagerank_sums_to_one_per_deck():
     scores = compute_per_deck_pagerank(G)
     assert abs(scores['a1'] + scores['a2'] - 1.0) < 1e-9
     assert abs(scores['b1'] + scores['b2'] + scores['b3'] - 1.0) < 1e-9
+
+
+def test_compute_per_deck_pagerank_groups_none_and_missing_deck():
+    import networkx as nx
+
+    from graph.builder import compute_per_deck_pagerank
+
+    G = nx.DiGraph()
+    G.add_node('u1', deck=None)
+    G.add_node('u2')
+    G.add_edge('u1', 'u2', weight=1.0)
+
+    scores = compute_per_deck_pagerank(G)
+    assert abs(scores['u1'] + scores['u2'] - 1.0) < 1e-9
+    assert scores['u2'] > scores['u1']
+
+
+def test_compute_per_deck_pagerank_ignores_cross_deck_edges():
+    import networkx as nx
+
+    from graph.builder import compute_per_deck_pagerank
+
+    G = nx.DiGraph()
+    G.add_node('a1', deck='A')
+    G.add_node('a2', deck='A')
+    G.add_node('b1', deck='B')
+    G.add_node('b2', deck='B')
+    G.add_edge('a1', 'a2', weight=1.0)
+    G.add_edge('b1', 'b2', weight=1.0)
+    G.add_edge('a1', 'b1', weight=10.0)
+
+    scores = compute_per_deck_pagerank(G)
+    assert abs(scores['a1'] + scores['a2'] - 1.0) < 1e-9
+    assert abs(scores['b1'] + scores['b2'] - 1.0) < 1e-9
