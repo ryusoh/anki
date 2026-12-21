@@ -99,6 +99,19 @@ def test_compute_deck_layout_actual():
         assert "B" in layout
 
 
+def test_compute_deck_layout_requires_forceatlas2():
+    import networkx as nx
+
+    from graph.export_data import _compute_deck_layout
+
+    g = nx.DiGraph()
+    g.add_edge("A", "B")
+
+    with patch('graph.export_data.ForceAtlas2', None):
+        with pytest.raises(RuntimeError, match='fa2-modified'):
+            _compute_deck_layout(g, 10)
+
+
 import concurrent.futures
 import json
 

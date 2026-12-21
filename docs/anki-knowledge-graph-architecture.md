@@ -255,6 +255,22 @@ make graph-push
 | `graph/pagerank_report.py`     | Writes daily/top-N Markdown reports to `data/pagerank/` (run by `make graph-local`)       |
 | `graph/upload_public.py`       | Uploads `graph/*_public.json` to R2 (`make graph-push`)                                   |
 
+## Downstream Consumers (Sibling Repos)
+
+External tools consume `graph/graph_data.json` filtered to `deck == "金融"` using long/short keys (`id`, `label`/`l`, `deck`/`d`, `pagerank`/`p`, `source`/`s`, `target`/`t`, `weight`/`w`):
+
+| Repo               | File                                      | Reads / cache invalidation                                                             |
+| ------------------ | ----------------------------------------- | -------------------------------------------------------------------------------------- |
+| `~/dev/fund`       | `scripts/analysis/anki_prior.py`          | `pagerank` + `links`; cache `.agents/state/anki_prior_cache.json.gz` (`mtime_ns:size`) |
+| `~/dev/fund`       | `scripts/analysis/anki_screener_seed.py`  | Uses `anki_prior` percentiles (`max(PR_pct, deg_pct)`); `make anki-diag`               |
+| `~/dev/fund`       | `.agents/skills/anki-capture/SKILL.md`    | Calls `~/dev/anki/.venv/bin/python3 ~/dev/anki/graph/analyze.py --deck F`              |
+| `~/dev/networking` | `tools/research/anki_graph_bridge.py`     | Loads `金融` nodes/links for hub lookup, 1-hop neighbors, and chunk scoring            |
+| `~/dev/networking` | `tools/research/anki_density_baseline.py` | Top-k GUIDs + lexicon; `research/.anki_density_baseline.json` (first-1MB SHA-256)      |
+| `~/dev/networking` | `tools/research/anki_retention.py`        | Top-quartile `pagerank` gaps/stable hubs joined with live or staged review stats       |
+| `~/dev/networking` | `tools/research/anki_generator.py`        | Adds `score_chunk_pagerank` onto directory priority weights                            |
+
+Runtime notes: `pyahocorasick>=2.0` (`requirements.txt`) avoids O(N²) fallback in `graph/references.py`; `fa2-modified` is optional at import time and only required to run ForceAtlas2 layout inside `graph/export_data.py`.
+
 ## Future Extensions
 
 1. **Encrypted R2 storage** - Encrypt content before upload

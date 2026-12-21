@@ -35,13 +35,16 @@ NOTES_FILE = BASE / 'data/cloudflare/collection/notes.json.gz'
 OUTPUT_FILE = BASE / 'graph/graph_data.json'
 CACHE_FILE = BASE / 'graph/.export_cache.json'
 
-# fa2_modified is installed into the Anki add-ons root; allow both repo and
-# Anki runtime layouts.
+# fa2_modified is installed in the Anki add-ons root or local .venv; keep import
+# optional so constants/helpers remain importable in headless CI and sibling tools.
 sys.path.insert(0, str(BASE))
 try:
     from fa2_modified import ForceAtlas2
 except ImportError:
-    from fa2 import ForceAtlas2
+    try:
+        from fa2 import ForceAtlas2
+    except ImportError:
+        ForceAtlas2 = None
 
 
 def strip_html(text):
@@ -228,6 +231,11 @@ def _compute_deck_layout(subgraph, iterations):
         return {}
     if len(node_list) == 1:
         return {node_list[0]: (0.0, 0.0)}
+
+    if ForceAtlas2 is None:
+        raise RuntimeError(
+            'ForceAtlas2 is required to compute graph layout; install fa2-modified or fa2.'
+        )
 
     fa2 = ForceAtlas2(
         outboundAttractionDistribution=True,
