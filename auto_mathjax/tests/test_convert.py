@@ -1696,6 +1696,22 @@ def test_real_card_mathjax_unwrapped_from_nested_pre():
     assert "\\end{bmatrix}\\]" in result
 
 
+def test_pre_code_diagram_with_subscript_is_untouched():
+    r"""Prose-math heuristics must not wrap variables like J_i inside <pre><code>."""
+    html = (
+        '<div><pre style="background-color: #1e1e1e;">'
+        "<code>发射端(I/Q 通道) ➔ 🌟光纤信道(由数百个随机旋转的琼斯矩阵 J_i 串联) ➔ 接收端\n"
+        "</code></pre></div>"
+    )
+    assert _convert_dollar_to_mathjax(html) == html
+
+
+def test_multiline_pre_code_with_subscript_is_untouched():
+    r"""Variables on subsequent lines inside <pre><code> stay untouched."""
+    html = "<pre><code>line 1\n矩阵 J_i 串联\n</code></pre>"
+    assert _convert_dollar_to_mathjax(html) == html
+
+
 # --- Unbalanced-brace fixing inside MathJax blocks ---
 
 

@@ -1168,16 +1168,24 @@ def _convert_dollar_to_mathjax(html_str):
 
     result_parts = []
     open_delim = None  # inside a \[...\] / \(...\) block spanning lines
+    pre_depth = 0
     for segment in segments:
         # If this segment is a delimiter (tag/newline), pass through unchanged
         if LINE_SPLIT_RE.match(segment):
+            low = segment.lower()
+            if low.startswith("<pre"):
+                pre_depth += 1
+            elif low.startswith("</pre"):
+                pre_depth = max(0, pre_depth - 1)
             # Auto-close unclosed MathJax blocks before structural HTML boundaries
-            if open_delim is not None and not segment.lower().startswith(("<br", "\n")):
+            if open_delim is not None and not low.startswith(("<br", "\n")):
                 closer = "\\)" if open_delim == "(" else "\\]"
                 result_parts.append(closer)
                 open_delim = None
             result_parts.append(segment)
             continue
+
+        in_pre_code = pre_depth > 0
 
         # Segments annotated by an external tool (span placeholders) are
         # beyond what conversion may touch — hands off, byte-identical.
@@ -1291,7 +1299,7 @@ def _convert_dollar_to_mathjax(html_str):
 
         # Bare LaTeX (no $ anywhere): a whole-line formula becomes display
         # math; otherwise wrap just the embedded fragments inline.
-        if converted == segment and "$" not in segment:
+        if converted == segment and "$" not in segment and not in_pre_code:
             if _looks_like_bare_latex(segment):
                 core = segment.strip()
                 lead = segment[: len(segment) - len(segment.lstrip())]
