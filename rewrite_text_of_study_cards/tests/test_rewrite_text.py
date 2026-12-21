@@ -56,7 +56,7 @@ def test_handleMyAddonConfig(setup_module):
     assert handled is False
 
 
-def test_on_overview_will_set_content(setup_module):
+def test_on_overview_will_set_content_via_fixture(setup_module):
     web_content = MagicMock()
     web_content.head = "<html><head></head>"
 
@@ -74,7 +74,7 @@ def test_on_overview_will_set_content(setup_module):
     assert "color: inherit !important;" in web_content.head
 
 
-def test_renderStats_3(setup_module):
+def test_renderStats_3_via_deckbrowser(setup_module):
 
     mock_self = MagicMock()
     mock_self.mw.addonManager.getConfig.return_value = {"use_distinct_count": True}
@@ -116,7 +116,7 @@ def test_renderStats_3_no_distinct(setup_module):
     assert "0" in result
 
 
-def test_renderStats_3_exception(setup_module):
+def test_renderStats_3_exception_via_deckbrowser(setup_module):
 
     mock_self = MagicMock()
     mock_self.mw.addonManager.getConfig.side_effect = Exception("Test Exception")

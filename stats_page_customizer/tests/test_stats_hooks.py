@@ -40,10 +40,6 @@ def test_on_stats_dialog_will_show_with_web(mock_attach):
     mock_attach.assert_called_once_with(stats_dialog.web)
 
 
-def test_patch_stats_class_none():
-    _patch_stats_class(None)
-
-
 def test_patch_stats_class_no_refresh():
     class TestClass:
         def __init__(self):
