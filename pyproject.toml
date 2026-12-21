@@ -34,6 +34,10 @@ extend-exclude = [
     "data",
 ]
 
+[tool.ruff.format]
+# Match black's skip-string-normalization = true so ruff format never churns quotes.
+quote-style = "preserve"
+
 [tool.ruff.lint]
 select = [
     "E", # pycodestyle errors
