@@ -12,8 +12,9 @@ anchors and snippets, so apply them literally and report anything that fails to
 match rather than redesigning it.
 
 Invoking this skill (including via a `/goal` wrapper, though the skill stays
-harness-agnostic) authorizes a local commit per verified work order. Pushing
-stays with the user.
+harness-agnostic) authorizes a local commit per verified work order unless a
+higher-priority user rule forbids auto-committing (in that case, leave edits
+unstaged and list the modified files). Pushing stays with the user.
 
 ## Per work order
 

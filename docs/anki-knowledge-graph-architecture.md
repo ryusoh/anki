@@ -241,15 +241,19 @@ make graph-push
 
 ## Files
 
-| File                           | Purpose                                                 |
-| ------------------------------ | ------------------------------------------------------- |
-| `data/anki/fetch`              | Fetches Anki DB, exports Git stats, stages R2 files     |
-| `data/anki/upload-to-r2`       | Uploads private content to R2 incrementally (`--sync`)  |
-| `data/anki/download-from-r2`   | Downloads a single note by GUID from R2                 |
-| `data/anki/verify-hash-map.py` | Audits `hash_map.json` against the live R2 bucket       |
-| `graph/analyze.py`             | CLI PageRank & graph inspection (`make graph-analyze`)  |
-| `graph/export_data.py`         | Exports `graph_data*.json` for the web visualization    |
-| `graph/upload_public.py`       | Uploads `graph/*_public.json` to R2 (`make graph-push`) |
+| File                           | Purpose                                                                                   |
+| ------------------------------ | ----------------------------------------------------------------------------------------- |
+| `data/anki/fetch`              | Fetches Anki DB, exports Git stats, stages R2 files                                       |
+| `data/anki/upload-to-r2`       | Uploads private content to R2 incrementally (`--sync`)                                    |
+| `data/anki/download-from-r2`   | Downloads a single note by GUID from R2                                                   |
+| `data/anki/verify-hash-map.py` | Audits `hash_map.json` against the live R2 bucket                                         |
+| `graph/builder.py`             | Builds directed graphs and computes per-deck PageRank (`tol=1e-12`, `max_iter=500`)       |
+| `graph/references.py`          | Finds within-deck references via `pyahocorasick` with Unicode boundaries and DF filtering |
+| `graph/analyze.py`             | CLI PageRank & graph inspection (`make graph-analyze`)                                    |
+| `graph/export_data.py`         | Exports `graph_data*.json` with 10-dp per-deck PageRank and `CACHE_VERSION = 5`           |
+| `graph/export_history.py`      | Exports sorted daily review history (skips `type=4`/`ease=0`, 04:00 local rollover)       |
+| `graph/pagerank_report.py`     | Writes daily/top-N Markdown reports to `data/pagerank/` (run by `make graph-local`)       |
+| `graph/upload_public.py`       | Uploads `graph/*_public.json` to R2 (`make graph-push`)                                   |
 
 ## Future Extensions
 

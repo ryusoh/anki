@@ -32,8 +32,9 @@ Replace or extend the doc's action-items section with:
      snippets)
    - `[low]` — small logic change
    - `[visual]` — requires human review in Anki's WebView afterward
-   - `[skip]` — requires design judgment or new tests (two-line pointer only;
-     routed to a stronger model)
+   - `[skip]` — requires design judgment, real-data benchmarking, or new tests
+     (two-line pointer only; design it via `docs/delegation-specs.md` before
+     implementing)
 
    Each order specifies **File**, **Find** (exact unique anchor), **Change**,
    **Verify** (scoped commands like `make test-py SUITE=<addon>/tests`,
@@ -43,5 +44,7 @@ Replace or extend the doc's action-items section with:
 
 ## Finish
 
-Format the doc with `make fmt` (Prettier owns Markdown here) and tell the user
-where the work orders live and which items are tagged `[skip]`.
+Format the doc with `make fmt` (Prettier owns Markdown here), run
+`npx markdownlint <doc>` (wrap tabbed `Makefile` fences in
+`<!-- markdownlint-disable MD010 -->` / `enable`) and `make docs-check`, and
+tell the user where the work orders live and which items are tagged `[skip]`.

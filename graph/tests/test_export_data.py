@@ -1,6 +1,8 @@
-import json
 from unittest.mock import MagicMock, mock_open, patch
 
+import pytest
+
+import graph.export_data
 from graph.export_data import main
 
 
@@ -97,74 +99,8 @@ def test_compute_deck_layout_actual():
         assert "B" in layout
 
 
-from unittest.mock import MagicMock, mock_open, patch
-
-import pytest
-
-import graph.export_data
-
-
-def test_find_changed_notes():
-    notes = [
-        {'guid': '1', 'deck': 'D1', 'mod': 100, 'flds': 'A'},
-        {'guid': '2', 'deck': 'D1', 'mod': 100, 'flds': 'B'},
-    ]
-    assert graph.export_data.find_changed_notes(notes, None) is None
-    assert graph.export_data.find_changed_notes(notes, {'version': 3}) is None
-    assert (
-        graph.export_data.find_changed_notes(
-            notes, {'version': 5, 'output_file': 'other.json'}, output_file='test.json'
-        )
-        is None
-    )
-
-    cache = {'version': 5, 'decks': {'D1': {'1': 'somehash1', '2': 'somehash2'}}}
-    with patch('graph.export_data.note_fingerprint', side_effect=['somehash1', 'somehash2']):
-        changes_match = graph.export_data.find_changed_notes(notes, cache)
-        assert len(changes_match) == 0
-
-    cache2 = {'version': 5, 'decks': {'D1': {'1': 'oldhash1', '3': 'oldhash3'}}}
-    with patch('graph.export_data.note_fingerprint', side_effect=['newhash1', 'somehash2']):
-        changes_mod = graph.export_data.find_changed_notes(notes, cache2)
-        assert 'D1' in changes_mod
-        assert '1' in changes_mod['D1']['modified_guids']
-        assert '2' in changes_mod['D1']['new_guids']
-        assert '3' in changes_mod['D1']['removed_guids']
-
-
-def test_compute_deck_layout_edge_cases():
-    import networkx as nx
-
-    from graph.export_data import _compute_deck_layout
-
-    g0 = nx.DiGraph()
-    assert _compute_deck_layout(g0, 10) == {}
-
-    g1 = nx.DiGraph()
-    g1.add_node("A")
-    assert _compute_deck_layout(g1, 10) == {"A": (0.0, 0.0)}
-
-
-def test_compute_deck_layout_actual():
-    import networkx as nx
-
-    from graph.export_data import _compute_deck_layout
-
-    g = nx.DiGraph()
-    g.add_node("A")
-    g.add_node("B")
-    g.add_edge("A", "B")
-
-    with patch('graph.export_data.ForceAtlas2') as mock_fa2:
-        mock_instance = MagicMock()
-        mock_instance.forceatlas2_networkx_layout.return_value = {
-            "A": (10.0, 10.0),
-            "B": (20.0, 20.0),
-        }
-        mock_fa2.return_value = mock_instance
-        layout = _compute_deck_layout(g, 10)
-        assert "A" in layout
-        assert "B" in layout
+import concurrent.futures
+import json
 
 
 def test_export_data_main_full():
@@ -180,94 +116,24 @@ def test_export_data_main_full():
                     mock_exit.assert_called_with(1)
 
 
-def test_deck_progress_truncates(capsys):
-    import sys
-    from unittest.mock import patch
+def test_strip_html_edge_cases():
+    from graph.export_data import strip_html
 
-    from graph.export_data import deck_progress
+    assert strip_html("") == ""
+    assert strip_html("a &nbsp; b") == "a b"
+    assert strip_html("a &amp; b") == "a & b"
+    assert strip_html("a &lt; b &gt; c") == "a < b > c"
+    assert strip_html("a &quot; b &#39; c &apos; d") == "a \" b ' c ' d"
+    assert strip_html("a :: b\nc") == "a b c"
+    assert len(strip_html("a" * 100)) == 60
 
-    written = []
 
-    class MockStderr:
-        def write(self, s):
-            written.append(s)
+def test_note_fingerprint_length():
+    from graph.export_data import note_fingerprint
 
-        def flush(self):
-            pass
-
-    with patch('sys.stderr', MockStderr()):
-        long_name = "A" * 60
-        deck_progress(long_name, 1, 5, 100)
-        assert any('A' * 30 in w and '…' in w for w in written)
-
-    def test_strip_html_edge_cases(self):
-        from graph.export_data import strip_html
-
-        assert strip_html("") == ""
-        assert strip_html("a &nbsp; b") == "a b"
-        assert strip_html("a &amp; b") == "a & b"
-        assert strip_html("a &lt; b &gt; c") == "a < b > c"
-        assert strip_html("a &quot; b &#39; c &apos; d") == "a \" b ' c ' d"
-        assert strip_html("a :: b\nc") == "a b c"
-        long_str = "a" * 100
-        assert len(strip_html(long_str)) == 60
-
-    def test_note_fingerprint_length(self):
-        from graph.export_data import note_fingerprint
-
-        note = {'guid': '123', 'mod': 456, 'deck': 'Default'}
-        fp = note_fingerprint(note)
-        assert isinstance(fp, str)
-        assert len(fp) == 12
-
-    def test_deck_progress(self):
-        from unittest.mock import MagicMock, patch
-
-        from graph.export_data import deck_progress
-
-        with patch('graph.export_data.progress_bar') as mock_progress_bar:
-            deck_progress("Short", 0, 10, 100)
-            mock_progress_bar.assert_called_with(1, 10, 'Refs: Short (100 notes)')
-
-            long_name = "A" * 50
-            deck_progress(long_name, 1, 10, 50)
-            mock_progress_bar.assert_called_with(2, 10, f'Refs: {"A"*30}… (50 notes)')
-
-    def test_compute_deck_layout_empty(self):
-        import networkx as nx
-
-        from graph.export_data import _compute_deck_layout
-
-        g_empty = nx.DiGraph()
-        assert _compute_deck_layout(g_empty, 10) == {}
-
-        g_one = nx.DiGraph()
-        g_one.add_node("A")
-        assert _compute_deck_layout(g_one, 10) == {"A": (0.0, 0.0)}
-
-    def test_compute_deck_layout_multiple(self):
-        from unittest.mock import MagicMock, patch
-
-        import networkx as nx
-
-        from graph.export_data import _compute_deck_layout
-
-        g_two = nx.DiGraph()
-        g_two.add_node("A")
-        g_two.add_node("B")
-        with patch('graph.export_data.ForceAtlas2') as mock_fa2:
-            mock_instance = MagicMock()
-            mock_instance.forceatlas2_networkx_layout.return_value = {
-                "A": (10.0, 10.0),
-                "B": (20.0, 20.0),
-            }
-            mock_fa2.return_value = mock_instance
-
-            layout = _compute_deck_layout(g_two, 10)
-
-            assert "A" in layout
-            assert layout["A"][0] < 0
-            assert layout["B"][0] > 0
+    fp = note_fingerprint({'guid': '123', 'mod': 456, 'deck': 'Default'})
+    assert isinstance(fp, str)
+    assert len(fp) == 12
 
 
 # Added tests to cover gaps in caching, layout, and HTML stripping

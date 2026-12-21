@@ -279,7 +279,7 @@ def test_apply_df_filter_with_data():
     assert notes_large[0]['match_front'] is True
 
 
-def test_scan_chunk():
+def test_scan_chunk_single_match():
     import pytest
 
     from graph.references import _scan_chunk

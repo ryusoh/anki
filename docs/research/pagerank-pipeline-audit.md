@@ -1,12 +1,12 @@
 # PageRank Pipeline Audit & Delegation Spec
 
-|              |                                                                                                                                                                                                                         |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**   | Phase 1 (WO-01, WO-03, WO-04, WO-07, WO-09, WO-10, WO-11, WO-13 + first-pass WO-02/05/06/08/12): **shipped in `c22909a0`**. Phase 2 (redesigned WO-02, WO-05, WO-06, WO-08, WO-12 below): **designed, ready to build**. |
-| **Date**     | 2026-12-21                                                                                                                                                                                                              |
-| **Baseline** | `HEAD = c22909a0` (verified against live corpus: 167,750 notes, 6 decks)                                                                                                                                                |
-| **Scope**    | `graph/builder.py`, `graph/references.py`, `graph/export_data.py`, `requirements.txt`, `graph/tests/test_{builder,references,export_data,export_history,pagerank_report}.py`                                            |
-| **Audience** | The implementing agent (`/implement-action-items`). Every design choice is settled below; follow literally and report any anchor mismatch rather than improvising.                                                      |
+|              |                                                                                                                                                                                                                |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**   | Phase 1 (WO-01, WO-03, WO-04, WO-07, WO-09, WO-10, WO-11, WO-13 + first-pass WO-02/05/06/08/12): **shipped in `c22909a0`**. Phase 2 (redesigned WO-02, WO-05, WO-06, WO-08, WO-12): **shipped in `df848a7b`**. |
+| **Date**     | 2026-12-21                                                                                                                                                                                                     |
+| **Baseline** | `HEAD = c22909a0` (verified against live corpus: 167,750 notes, 6 decks)                                                                                                                                       |
+| **Scope**    | `graph/builder.py`, `graph/references.py`, `graph/export_data.py`, `requirements.txt`, `graph/tests/test_{builder,references,export_data,export_history,pagerank_report}.py`                                   |
+| **Audience** | The implementing agent (`/implement-action-items`). Every design choice is settled below; follow literally and report any anchor mismatch rather than improvising.                                             |
 
 The key words MUST, MUST NOT, SHOULD, and MAY are to be interpreted as in RFC 2119.
 
@@ -486,9 +486,9 @@ Five concrete defects in `c22909a0` were uncovered by this measurement:
 4. **Step 4 (WO-12):** Expand `graph/tests/test_export_history.py` and `graph/tests/test_pagerank_report.py` -> `make test-py SUITE=graph/tests`.
 5. **Step 5 (Full verification):** Run `make fmt-py`, `make quality-py`, `make test-py SUITE=graph/tests`, `make docs-check`, `make thinking-check`, and confirm `git diff --stat` touches only the files predicted in §1.
 
-- [ ] WO-02 implemented and `test_builder.py` green
-- [ ] WO-05 + WO-06 implemented and `test_references.py` green
-- [ ] WO-08 implemented and `test_export_data.py` green
-- [ ] WO-12 coverage gaps closed (`export_history.py` & `pagerank_report.py` >= 95%)
-- [ ] `make quality-py`, `make test-py SUITE=graph/tests`, `make docs-check`, `make thinking-check` green
-- [ ] `git diff --stat` matches §1 predicted scope (zero diff in `js/`, `data/`, `graph/parser.py`, `graph/analyze.py`)
+- [x] WO-02 implemented and `test_builder.py` green
+- [x] WO-05 + WO-06 implemented and `test_references.py` green
+- [x] WO-08 implemented and `test_export_data.py` green
+- [x] WO-12 coverage gaps closed (`export_history.py` & `pagerank_report.py` >= 95%)
+- [x] `make quality-py`, `make test-py SUITE=graph/tests`, `make docs-check`, `make thinking-check` green
+- [x] `git diff --stat` matches §1 predicted scope (zero diff in `js/`, `data/`, `graph/parser.py`, `graph/analyze.py`)
