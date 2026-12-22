@@ -88,9 +88,9 @@ async function runTests() {
     
     for (const rule of allFocusRules) {
       const cssText = rule.cssText.toLowerCase();
-      if (rule.style.outline === "none" || cssText.includes("outline: none")) hasOutlineNone = true;
+      // JSDOM/cssstyle normalizes 'none !important' to 'medium !important' in cssText for border/outline
+      if (rule.style.outline === "none" || cssText.includes("outline: none") || cssText.includes("outline: medium !important")) hasOutlineNone = true;
       if (rule.style.boxShadow === "none" || cssText.includes("box-shadow: none")) hasBoxShadowNone = true;
-      // JSDOM seems to normalize 'border: none !important' to 'border: medium !important' or similar in cssText
       if (rule.style.border === "none" || cssText.includes("border: none") || cssText.includes("border-width: 0px") || cssText.includes("border-top-style: none") || cssText.includes("border: medium !important")) hasBorderNone = true;
     }
     
