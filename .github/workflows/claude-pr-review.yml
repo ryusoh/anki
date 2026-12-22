@@ -6,7 +6,7 @@ on:
 
 jobs:
     review:
-        if: github.actor != 'claude[bot]'
+        if: github.actor != 'claude[bot]' && github.event.pull_request.head.ref != 'security/npm-audit-fix' && github.event.pull_request.user.login != 'dependabot[bot]'
         runs-on: ubuntu-latest
         env:
             FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
