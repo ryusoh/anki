@@ -1,14 +1,5 @@
-"""Tests for tools/check_jsdom_pin.mjs — the jsdom version-pin guard.
+"""Tests for tools/check_jsdom_pin.mjs — the Node >= 24.9 guard for jsdom."""
 
-The guard used to be an inline `node -e ' \\ ...'` Makefile script, which is
-a make-version trap (see test_makefile_no_inline_multiline_scripts.py). Now
-it is a real file; these tests prove it still does its one job: exit 0 on
-exactly jsdom "27.0.0", exit 1 with a pointer to docs/js-testing.md on
-anything else.
-"""
-
-import json
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -16,27 +7,23 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "tools" / "check_jsdom_pin.mjs"
 
 
-def _run_with_pin(tmp_path, version):
-    """The script resolves package.json relative to itself (../package.json)."""
-    (tmp_path / "tools").mkdir(exist_ok=True)
-    shutil.copy(SCRIPT, tmp_path / "tools" / SCRIPT.name)
-    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"jsdom": version}}))
-    return subprocess.run(
-        ["node", str(tmp_path / "tools" / SCRIPT.name)], capture_output=True, text=True
-    )
+def _run_with_version(version):
+    return subprocess.run(["node", str(SCRIPT), version], capture_output=True, text=True)
 
 
-def test_repo_package_json_passes_the_guard():
+def test_current_node_runtime_passes_the_guard():
     result = subprocess.run(["node", str(SCRIPT)], capture_output=True, text=True)
-    assert result.returncode == 0, f"guard rejects the repo's own pin: {result.stderr}"
+    assert result.returncode == 0, f"guard rejects current Node runtime: {result.stderr}"
 
 
-def test_exact_pin_passes(tmp_path):
-    assert _run_with_pin(tmp_path, "27.0.0").returncode == 0
+def test_supported_node_versions_pass():
+    for ok in ("24.9.0", "24.9", "24.24.0", "26.3.0"):
+        result = _run_with_version(ok)
+        assert result.returncode == 0, f"guard rejected supported Node {ok!r}: {result.stderr}"
 
 
-def test_any_other_version_fails_with_explanation(tmp_path):
-    for bad in ("27.0.1", "^27.0.0", "~27.0.0"):
-        result = _run_with_pin(tmp_path, bad)
-        assert result.returncode == 1, f"guard accepted jsdom {bad!r}"
+def test_older_or_invalid_node_versions_fail_with_explanation():
+    for bad in ("22.18.0", "24.8.9", "invalid"):
+        result = _run_with_version(bad)
+        assert result.returncode == 1, f"guard accepted Node {bad!r}"
         assert "docs/js-testing.md" in result.stderr
