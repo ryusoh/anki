@@ -54,23 +54,24 @@ configs, not in the `Makefile` scope.
 
 ## Toolchain
 
-| Layer                        | Tool                      | Config                                  | Scope                                                                                      |
-| ---------------------------- | ------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------ |
-| JS lint                      | ESLint (flat)             | `eslint.config.cjs`                     | addon `*.js` (vendored excluded)                                                           |
-| CSS lint                     | Stylelint                 | `.stylelintrc.cjs` + `.stylelintignore` | addon `*.css` (vendored excluded)                                                          |
-| Markdown lint                | markdownlint-cli          | `.markdownlint.json`                    | tracked `*.md`                                                                             |
-| Markdown box alignment       | `tools/check_md_boxes.py` | —                                       | fenced Unicode boxes in `*.md` (`make lint-md` / `lint-md-fix`)                            |
-| Markdown LaTeX formatting    | `tools/check_md_latex.py` | —                                       | GFM `$$` math fences, `^*`, and `\operatorname` in `*.md` (`make lint-md` / `lint-md-fix`) |
-| Format (JS/CSS/MD/JSON/HTML) | Prettier                  | _defaults_ (no `.prettierrc`)           | `make fmt` glob (includes pipe-table alignment)                                            |
-| JS types                     | tsc `--checkJs`           | `jsconfig.json`                         | strict-mode whitelist only (see `docs/js-typing-strategy.md`)                              |
-| Python lint                  | Ruff                      | `[tool.ruff]` in `pyproject.toml`       | `PY_ALL`                                                                                   |
-| Python format                | Black                     | `[tool.black]` in `pyproject.toml`      | `PY_ALL`                                                                                   |
-| Python types                 | mypy                      | `mypy.ini`                              | `PY_SRC`                                                                                   |
-| Python security              | Bandit                    | `.bandit` (INI, via `--ini`)            | `PY_SRC`                                                                                   |
-| Python complexity            | xenon (radon)             | `Makefile` `complexity-py`              | `PY_ALL` (vendored excluded via `-e`)                                                      |
-| JS dependency structure      | dependency-cruiser        | `.dependency-cruiser.cjs`               | `js/` (`js/vendor` excluded)                                                               |
-| Design system                | `@google/design.md`       | `DESIGN.md`                             | `DESIGN.md` token refs & WCAG contrast (`make design-check`)                               |
-| Python dependency structure  | import-linter (grimp)     | `pyproject.toml` `[tool.importlinter]`  | addon packages (`data/anki` excluded)                                                      |
+| Layer                        | Tool                        | Config                                  | Scope                                                                                      |
+| ---------------------------- | --------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------ |
+| JS lint                      | ESLint (flat)               | `eslint.config.cjs`                     | addon `*.js` (vendored excluded)                                                           |
+| CSS lint                     | Stylelint                   | `.stylelintrc.cjs` + `.stylelintignore` | addon `*.css` (vendored excluded)                                                          |
+| Markdown lint                | markdownlint-cli            | `.markdownlint.json`                    | tracked `*.md`                                                                             |
+| Markdown box alignment       | `tools/check_md_boxes.py`   | —                                       | fenced Unicode boxes in `*.md` (`make lint-md` / `lint-md-fix`)                            |
+| Markdown LaTeX formatting    | `tools/check_md_latex.py`   | —                                       | GFM `$$` math fences, `^*`, and `\operatorname` in `*.md` (`make lint-md` / `lint-md-fix`) |
+| Format (JS/CSS/MD/JSON/HTML) | Prettier                    | _defaults_ (no `.prettierrc`)           | `make fmt` glob (includes pipe-table alignment)                                            |
+| JS types                     | tsc `--checkJs`             | `jsconfig.json`                         | strict-mode whitelist only (see `docs/js-typing-strategy.md`)                              |
+| Python lint                  | Ruff                        | `[tool.ruff]` in `pyproject.toml`       | `PY_ALL`                                                                                   |
+| Python format                | Black                       | `[tool.black]` in `pyproject.toml`      | `PY_ALL`                                                                                   |
+| Python types                 | mypy                        | `mypy.ini`                              | `PY_SRC`                                                                                   |
+| Python security              | Bandit                      | `.bandit` (INI, via `--ini`)            | `PY_SRC`                                                                                   |
+| Python complexity            | xenon (radon)               | `Makefile` `complexity-py`              | `PY_ALL` (vendored excluded via `-e`)                                                      |
+| JS dependency structure      | dependency-cruiser          | `.dependency-cruiser.cjs`               | `js/` (`js/vendor` excluded)                                                               |
+| Design system                | `@google/design.md`         | `DESIGN.md`                             | `DESIGN.md` token refs & WCAG contrast (`make design-check`)                               |
+| Harness static validation    | `tools/validate_harness.py` | —                                       | always-on byte cap, skill frontmatter, script refs, hooks schema (`make sync-check`)       |
+| Python dependency structure  | import-linter (grimp)       | `pyproject.toml` `[tool.importlinter]`  | addon packages (`data/anki` excluded)                                                      |
 
 `PY_SRC` / `PY_ALL` are defined in the `Makefile`: the addon source we maintain
 (broader than `PY_TEST_SUITES`), with vendored code excluded via the tool configs.
@@ -290,8 +291,9 @@ baseline was needed), both part of the CI gate (`make depcheck` hangs off
 ## `precommit` vs `precommit-fix`
 
 Both end with the **same** `$(VERIFY_GATE)` (`fmt-check lint typecheck-js
-quality-py check sync-check`), defined once in the `Makefile` so they cannot
-drift:
+quality-py check sync-check docs-check thinking-check bot-pr-check`), defined
+once in the `Makefile` so they cannot drift (`sync-check` runs both
+`tools/sync_commands.py --check` and `tools/validate_harness.py`):
 
 - `make precommit` — **verify only.** Exactly what CI runs (`make precommit SKIP=1`).
 - `make precommit-fix` — **fix then verify.** Auto-fixes first (`fmt`, `lint-fix`,

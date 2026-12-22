@@ -787,6 +787,7 @@ sync-check:
 		exit 1; \
 	}
 	@echo "sync-check: .claude/commands, .claude/rules, and .claude/settings.json are up to date"
+	@$(PYTHON) tools/validate_harness.py
 
 # Documentation-structure gate: two-tier docs layout, kebab-case prose names,
 # docs/README.md coverage, and portable repo-local links. Wired into VERIFY_GATE

@@ -16,10 +16,18 @@ Work through these steps:
    the wrong directory. Quote concrete moments rather than generalizing.
    If `$ARGUMENTS` is non-empty, focus the retrospective there.
 
-2. **Map each friction point to a principle and a durable artifact.** Apply
+2. **Map each friction point to a lens, principle, and durable artifact.** Apply
    _fast scoped verification_, _knowledge capture_, _edit precision_,
-   _cache-stable context_, and _the compounding loop_. For each friction point,
-   name the artifact that would have prevented it:
+   _cache-stable context_, and _the compounding loop_. First separate the
+   failure lens so you fix the right layer:
+   - **`INV` (procedure / mechanics):** tool errors, retries, verification,
+     scripts, hooks, or output paths → fix in `Makefile`, `tools/`, or a lint/CI
+     gate.
+   - **`DOM` (practitioner knowledge):** addon contracts, Qt WebView quirks,
+     note-field invariants, or required consistency checks → fix in `docs/` or
+     the relevant domain skill (`new-addon`, `batch-card-edit`, `debug-mathjax`,
+     `debug-wiktionary`, etc.).
+     For each friction point, name the artifact that would have prevented it:
    - a knowledge doc under `docs/` (linked from `docs/README.md`);
    - a test under `<addon>/tests/` or root `tests/`;
    - a `Makefile` target;
@@ -50,18 +58,32 @@ Work through these steps:
    changed and how it pays off next time. Leave commits to the user unless
    explicitly asked.
 
-7. **Distill the session into a skill delta (ACE step).** Ask: "what did this
-   session teach about _how_ to do X?" If the answer generalizes beyond this
-   task, edit the existing `.agents/skills/*/SKILL.md` or `AGENTS.md` it
-   belongs to rather than spawning a near-duplicate skill. Every line in an
-   auto-loaded file is paid for in every session, so a line earns its place
-   only if it is a repo/environment fact a capable model cannot infer, a user
-   preference, or cheaper than rediscovery. Write it as the fact or goal
-   ("`data/` is pipeline output — regenerate it"), rather than a new
-   prohibition or an incident story (dates and PR numbers belong in commit
-   messages and docs). When the section you touch already covers the point,
-   merge or replace instead of appending. Run `python3 tools/sync_commands.py`
-   and `make sync-check` after any skill edit.
+7. **Distill the session into a skill delta (ACE step).** Separate _what each
+   edit did_ from _what generalizes_:
+   - Tag each harness/workflow edit tried this session with a causal verdict:
+     `helped`, `hurt`, `no observed effect`, or `confounded`. Prefer
+     `confounded` whenever multiple edits changed together or a single run is
+     all that stands behind the difference — never invent attribution.
+   - Emit at most **one** transferable lesson, and only if non-`confounded`
+     evidence supports it (otherwise write `NO_ENTRY`):
+     - `cue`: the reusable shape of situation that triggers it (not this task's
+       facts)
+     - `lesson`: the checkable operation, naming the component it updates
+     - `evidence`: the observed edit/execution contrast
+     - `confidence`: `high` | `medium` | `low`
+   - Keep one-off deck, card, or PR facts out of durable skills and rules — they
+     are wrong anchors for future tasks.
+   - Edit the existing `.agents/skills/*/SKILL.md` or `AGENTS.md` it belongs to
+     rather than spawning a near-duplicate skill. Every line in an auto-loaded
+     file is paid for in every session (checked by `tools/validate_harness.py` in
+     `make sync-check`), so a line earns its place only if it is a
+     repo/environment fact a capable model cannot infer, a user preference, or
+     cheaper than rediscovery. Write it as the fact or goal ("`data/anki/` is
+     pipeline output — regenerate via `make fetch`"), rather than a new
+     prohibition or an incident story (dates and PR numbers belong in commit
+     messages and docs). When the section you touch already covers the point,
+     merge or replace instead of appending. Run `python3 tools/sync_commands.py`
+     and `make sync-check` after any skill edit.
 
 Guiding test: _a correction given today should be impossible to need next month_
 — because it now lives in the repo (a doc, a test, a Makefile target, a gate),
