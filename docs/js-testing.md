@@ -82,14 +82,14 @@ transitive dependencies of `jsdom` went ESM-only (`html-encoding-sniffer` →
 `cssstyle` → `@asamuzakjp/css-color@4.1.2+` → `@csstools/css-calc@3`). The
 old `@asamuzakjp/css-color` override in `package.json` has been removed.
 
-**Known behavioral gaps vs. jsdom 28+** (still apply at 27.x):
+**Known behavioral gaps (jsdom 27 → 31):**
 
-- **`Blob.prototype.arrayBuffer()`** — missing in jsdom 27. Tests that need it
-  should call `polyfillBlobArrayBuffer(window)` from
-  `tests/helpers/jsdomPolyfills.cjs` right after creating the JSDOM instance.
-- **CSSOM zero serialization** — `style.borderRadius = "0"` stays as `"0"` in
-  jsdom 27 (vs. `"0px"` in 28+). Both are valid CSS; assertions should expect
-  `"0"`.
+- **`Blob.prototype.arrayBuffer()`** — missing in jsdom 27; kept in
+  `tests/helpers/jsdomPolyfills.cjs` (safe no-op if already present).
+- **CSSOM serialization** — jsdom 28+ serializes `style.borderRadius = "0"` as
+  `"0px"` and quotes `url("#...")` in `backdrop-filter`; cssstyle also
+  normalizes `outline: none !important` / `border: none !important` to
+  `medium !important` in `cssText`.
 
 ## Testing browser-side scripts
 

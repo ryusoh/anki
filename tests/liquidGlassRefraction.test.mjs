@@ -461,7 +461,11 @@ describe("LiquidGlassRefraction lifecycle", () => {
     assert.strictEqual(filter.querySelectorAll("feColorMatrix").length, 4);
     assert.strictEqual(filter.querySelectorAll("feComposite").length, 3);
 
-    assert(element.style.backdropFilter.includes(`url(#${effect.filterId})`));
+    assert(
+      new RegExp(`url\\(["']?#${effect.filterId}["']?\\)`).test(
+        element.style.backdropFilter,
+      ),
+    );
     assert(element.style.backdropFilter.includes("blur(5px)"));
 
     const scales = Array.from(filter.querySelectorAll("feDisplacementMap")).map(
@@ -550,7 +554,7 @@ describe("LiquidGlassRefraction lifecycle", () => {
       'svg defs filter feComposite[k3="0"]',
     );
 
-    assert(element.style.backdropFilter.includes("url(#"));
+    assert(/url\(["']?#/.test(element.style.backdropFilter));
     assert(scales().every((s) => s === 0));
     assert.strictEqual(parseFloat(caustic.getAttribute("k1")), 0);
 

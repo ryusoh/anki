@@ -14,15 +14,25 @@ const cursorVendorContent = fs.readFileSync(CURSOR_VENDOR_PATH, "utf-8");
 
 describe("Cursor Initialization Timing", () => {
   let dom;
+  let activeRafTimers;
 
   beforeEach(() => {
+    activeRafTimers = [];
     dom = new JSDOM("<!DOCTYPE html><html><body></body></html>", { url: "http://localhost" });
     globalThis.window = dom.window;
     globalThis.document = dom.window.document;
     globalThis.matchMedia = () => ({ matches: false });
     dom.window.matchMedia = () => ({ matches: false });
-    globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
-    globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+    globalThis.requestAnimationFrame = (cb) => {
+      const id = setTimeout(cb, 0);
+      activeRafTimers.push(id);
+      return id;
+    };
+    globalThis.cancelAnimationFrame = (id) => {
+      clearTimeout(id);
+      const idx = activeRafTimers.indexOf(id);
+      if (idx !== -1) activeRafTimers.splice(idx, 1);
+    };
     dom.window.requestAnimationFrame = globalThis.requestAnimationFrame;
     dom.window.cancelAnimationFrame = globalThis.cancelAnimationFrame;
     delete dom.window.ontouchstart;
@@ -34,6 +44,8 @@ describe("Cursor Initialization Timing", () => {
   });
 
   afterEach(() => {
+    activeRafTimers.forEach(clearTimeout);
+    activeRafTimers = [];
     if (globalThis.window && globalThis.window.cursorInstances && globalThis.window.cursorInstances.cursor) {
       try {
         globalThis.window.cursorInstances.cursor.destroy();
