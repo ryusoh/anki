@@ -1,36 +1,41 @@
 #!/usr/bin/env node
-// Guard: jsdom must stay pinned to EXACTLY 27.0.0.
+// Guard: Node must be >= 24.9.0 when using jsdom >= 27.0.1.
 //
-// Any newer jsdom (even a patch bump) pulls ESM-only transitive deps that
-// Jest cannot require() on Node < 24.9 — see docs/js-testing.md (jsdom
-// version constraint section) before changing this. Dependabot has
-// reintroduced the bump twice (#416 and its follow-up).
+// jsdom 27.0.1+ depends on ESM-only transitive packages (parse5@8,
+// html-encoding-sniffer@6 / @exodus/bytes, etc.) that Jest's CJS require()
+// can only load natively on Node >= 24.9. See docs/js-testing.md (jsdom
+// version constraint section).
 //
-// This lives in a file instead of the Makefile's original
-// `node -e ' \ ...'` inline script because that form is a make-version trap:
-// macOS's bundled GNU make 3.81 collapses backslash-newlines in recipes into
-// one line (valid JS), while make 4.x on CI preserves them per POSIX — inside
-// single quotes they reach node as literal backslashes, and the "script"
-// dies with `SyntaxError: Expected unicode escape`. Same Makefile: green
-// locally, red on CI. Pinned by tests/test_check_jsdom_pin.py.
+// Kept in a file (not an inline `node -e ' \ ...'` Makefile recipe) to avoid
+// the make 3.81 vs 4.x backslash-continuation trap pinned by
+// tests/test_makefile_no_inline_multiline_scripts.py.
 
-import { readFileSync } from "node:fs";
+const MIN_NODE = [24, 9, 0];
+const rawVersion = process.argv[2] ?? process.versions.node;
+const parsed = rawVersion.split(".").map((part) => Number.parseInt(part, 10));
 
-const pkg = JSON.parse(
-  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-);
-const pinned = pkg.dependencies.jsdom;
+function isSupported(parts) {
+  if (parts.length < 2 || parts.slice(0, 2).some(Number.isNaN)) {
+    return false;
+  }
+  const [major, minor, patch = 0] = parts;
+  const [minMajor, minMinor, minPatch] = MIN_NODE;
+  if (major !== minMajor) {
+    return major > minMajor;
+  }
+  if (minor !== minMinor) {
+    return minor > minMinor;
+  }
+  return patch >= minPatch;
+}
 
-if (pinned !== "27.0.0") {
+if (!isSupported(parsed)) {
   console.error(
-    `jsdom is ${JSON.stringify(pinned)}, expected exactly "27.0.0".`,
+    `Node ${rawVersion} is below the required >= ${MIN_NODE.join(".")} floor for jsdom 27.4.0+.`,
   );
   console.error(
-    "Any newer jsdom (even a patch bump) pulls ESM-only transitive deps",
+    "Jest cannot synchronously require() ESM-only transitive deps on Node < 24.9 -",
   );
-  console.error(
-    "that Jest cannot require() on Node < 24.9 - see docs/js-testing.md",
-  );
-  console.error("(jsdom version constraint section) before changing this.");
+  console.error("see docs/js-testing.md (jsdom version constraint section).");
   process.exit(1);
 }
