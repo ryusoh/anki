@@ -80,8 +80,7 @@ macOS make 3.81 vs. CI make 4.x syntax trap pinned by
 transitive dependencies of `jsdom` went ESM-only (`html-encoding-sniffer` →
 `@exodus/bytes` at `jsdom@27.4.0+`, `parse5@8` at `jsdom@27.0.1+`, and
 `cssstyle` → `@asamuzakjp/css-color@4.1.2+` → `@csstools/css-calc@3`). The
-`@asamuzakjp/css-color` override in `package.json` can be dropped in a
-follow-up cleanup once verified against a clean `npm ci`.
+old `@asamuzakjp/css-color` override in `package.json` has been removed.
 
 **Known behavioral gaps vs. jsdom 28+** (still apply at 27.x):
 
