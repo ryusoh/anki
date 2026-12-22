@@ -56,8 +56,26 @@
     font-size: 12px;
   }
 
-  body::before,
-  body::after {
+  body.body-terminal {
+    background: transparent !important;
+  }
+
+  body.body-terminal::before {
+    display: block !important;
+    top: 0;
+    bottom: 0;
+    height: auto;
+    background: #000 url(../../assets/mobile_bg.jpg) center center no-repeat;
+    /* Modern-format tiers; the jpg shorthand above is the fallback. Tiers are
+       built by tools/build_images.mjs (`make images`). */
+    background-image: image-set(
+      url(../../assets/mobile_bg.avif) type("image/avif"),
+      url(../../assets/mobile_bg.webp) type("image/webp")
+    );
+    background-size: cover;
+  }
+
+  body.body-terminal::after {
     display: none !important;
   }
 
@@ -91,6 +109,20 @@
     visibility: visible;
     overflow: hidden;
     pointer-events: none;
+  }
+
+  @supports (top: env(safe-area-inset-top)) {
+    body.body-terminal::before {
+      top: calc(-1 * env(safe-area-inset-top));
+      bottom: calc(-1 * env(safe-area-inset-bottom));
+    }
+
+    body.body-terminal .video-background {
+      top: calc(-1 * env(safe-area-inset-top));
+      bottom: calc(-1 * env(safe-area-inset-bottom));
+      height: auto;
+      min-height: 0;
+    }
   }
 
   .video-background video {

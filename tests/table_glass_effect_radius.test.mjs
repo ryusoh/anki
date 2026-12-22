@@ -109,8 +109,8 @@ test("computed 16px container radius is applied to the canvas and draw()", () =>
 
 test("excludeHeader forces the canvas radius to 0", () => {
   const effect = createEffect("16px", { excludeHeader: true });
-  // The source assigns "0"; jsdom 31+ CSSOM preserves it as "0".
-  assert.strictEqual(effect.canvas.style.borderRadius, "0");
+  // jsdom's CSSOM can serialize the assigned zero as "0" or "0px".
+  assert.strictEqual(Number.parseFloat(effect.canvas.style.borderRadius), 0);
   assert.deepStrictEqual(drawnRadii(effect), [0, 0, 0, 0]);
   effect.dispose();
 });

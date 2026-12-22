@@ -303,6 +303,12 @@ footer {
   align-items: center;
 }
 
+@supports (bottom: env(safe-area-inset-bottom)) {
+  footer {
+    bottom: calc(10px + env(safe-area-inset-bottom));
+  }
+}
+
 footer a {
   color: rgba(255, 255, 255, 0.5);
   opacity: 1;
