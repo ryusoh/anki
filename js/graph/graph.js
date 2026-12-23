@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GRAPH_BACKGROUND_IMAGE } from "#js/config.js";
+import { createGraphRenderer } from "./renderer.js";
 
 if (GRAPH_BACKGROUND_IMAGE.enabled) {
   document.body.style.setProperty(
@@ -234,10 +235,9 @@ const camera = new THREE.PerspectiveCamera(
   0.1,
   100000,
 );
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-renderer.setSize(window.innerWidth, window.innerHeight);
-document.body.appendChild(renderer.domElement);
-const controls = new OrbitControls(camera, renderer.domElement);
+const view = createGraphRenderer(THREE.WebGLRenderer);
+view.resize(window.innerWidth, window.innerHeight);
+const controls = new OrbitControls(camera, view.canvas);
 controls.enableDamping = true;
 controls.autoRotate = false;
 controls.autoRotateSpeed = 0.5;
@@ -245,7 +245,7 @@ controls.minDistance = 10;
 controls.maxDistance = 100000;
 
 let isRotating = false;
-renderer.domElement.addEventListener("dblclick", () => {
+view.canvas.addEventListener("dblclick", () => {
   isRotating = !isRotating;
   controls.autoRotate = isRotating;
   console.log("Graph Rotation:", isRotating ? "Resumed" : "Stopped");
@@ -787,8 +787,8 @@ const timeline = /** @type {HTMLElement} */ (
   document.getElementById("timeline")
 );
 
-// Final Reveal - delayed slightly to ensure first frame is painted
-setTimeout(() => {
+const revealAt = performance.now() + 200;
+function revealTimeline() {
   loading.style.display = "none";
   if (window.gsap) {
     gsap.to(timeline, {
@@ -802,7 +802,7 @@ setTimeout(() => {
     timeline.style.transform = "translateX(-50%) translateY(0)";
   }
   timeline.style.pointerEvents = "auto";
-}, 200);
+}
 // --- INTERACTION & NAVIGATION ---
 /** @type {Record<string, boolean>} */
 const keyState = {};
@@ -827,8 +827,35 @@ window.addEventListener("keydown", (e) => {
 });
 window.addEventListener("keyup", (e) => (keyState[e.key] = false));
 
-function animate() {
+let firstFrame = true;
+/** @param {boolean} presented */
+function scheduleFrame(presented) {
+  if (firstFrame && presented) {
+    firstFrame = false;
+    document.body.appendChild(view.canvas);
+    setTimeout(revealTimeline, Math.max(0, revealAt - performance.now()));
+  }
   requestAnimationFrame(animate);
+}
+
+// Keep the camera fixed across batches even when OrbitControls receives input.
+const frameCamera = camera.clone();
+
+/** @param {number} start @param {number} end */
+function drawBatch(start, end) {
+  const first = start === 0;
+  const last = end === bgEdgeIdx;
+  const background = scene.background;
+  if (!first) scene.background = null;
+  view.renderer.autoClear = first;
+  bgNodes.visible = first;
+  hiPoints.visible = hiLines.visible = ambientMist.visible = last;
+  bgEdgeGeom.setDrawRange(start * 2, (end - start) * 2);
+  view.renderer.render(scene, frameCamera);
+  scene.background = background;
+}
+
+function animate() {
   // Bolt: Replace Date.now() with performance.now() in high-frequency animation loop to eliminate OS clock lookup overhead and improve precision.
   const now =
     typeof window !== "undefined" && window.performance
@@ -870,12 +897,13 @@ function animate() {
   }
 
   controls.update();
-  renderer.render(scene, camera);
+  frameCamera.copy(camera);
+  view.render(bgEdgeIdx, drawBatch, scheduleFrame);
 }
 animate();
 
 window.addEventListener("resize", () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  view.resize(window.innerWidth, window.innerHeight);
 });
