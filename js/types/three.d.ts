@@ -89,6 +89,7 @@ declare module "three" {
   }
 
   export class Object3D {
+    visible: boolean;
     position: Vector3;
     rotation: { x: number; y: number; z: number };
     add(...objects: Object3D[]): this;
@@ -106,6 +107,8 @@ declare module "three" {
   }
 
   export class PerspectiveCamera extends Object3D {
+    clone(): PerspectiveCamera;
+    copy(camera: PerspectiveCamera): this;
     constructor(fov: number, aspect: number, near: number, far: number);
     aspect: number;
     up: Vector3;
@@ -114,7 +117,13 @@ declare module "three" {
   }
 
   export class WebGLRenderer {
-    constructor(params?: { antialias?: boolean; alpha?: boolean });
+    autoClear: boolean;
+    constructor(params?: {
+      antialias?: boolean;
+      alpha?: boolean;
+      canvas?: HTMLCanvasElement | OffscreenCanvas;
+      context?: WebGL2RenderingContext;
+    });
     domElement: HTMLCanvasElement;
     setSize(width: number, height: number, updateStyle?: boolean): void;
     setPixelRatio(ratio: number): void;
