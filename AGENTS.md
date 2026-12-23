@@ -67,8 +67,9 @@ Run from the repo root using `.venv/bin/python3` (`make install` +
 - `<addon>/` (`__init__.py`, hooks, `tests/`), `graph/`, `data/anki/`, `tests/`
 - `tools/` (repo tooling; script refs checked by `tools/test_doc_tool_references.py`)
 - `docs/` (every doc linked from `docs/README.md`; `make docs-check` enforces)
-- Sibling repos (`main`, except `~/dev/ryusoh.github.io` on `master`):
-  `~/dev/fund`, `~/dev/networking`. Use `/ship <branch>` to verify and merge.
+- Run `./siblings` to inspect all four checkouts (`main`, except
+  `ryusoh.github.io` on `master`). See [workspace commands](docs/README.md#sibling-repositories).
+  Use `/ship <branch>` to verify and merge.
 
 **Read the matching rule file before deep work in a subsystem:**
 
