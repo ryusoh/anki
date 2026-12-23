@@ -1,5 +1,17 @@
 # Docs index
 
+## Sibling repositories
+
+Keep `anki`, `fund`, `networking`, and `ryusoh.github.io` under one directory.
+The shared Python 3 runner lives in `ryusoh.github.io`. Set `SIBLINGS_ROOT` to
+the directory containing the checkouts if they live elsewhere.
+
+From the Anki repo root, run `./siblings` for status, `./siblings diff` to
+review changes, or `./siblings grep 'make sync-check'` to search tracked
+files for literal text. Use `./siblings check` for sync checks. Preview
+full verification with `./siblings --repo anki --repo fund gate --dry-run`.
+Remove `--dry-run` to run the selected gates one at a time.
+
 ## Anki knowledge graph
 
 - [anki-knowledge-graph-architecture.md](anki-knowledge-graph-architecture.md) — data flow, GitHub/R2 split, schema (start here)
