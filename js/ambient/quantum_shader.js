@@ -584,29 +584,13 @@ function createBackgroundLayer(THREE) {
 /**
  * @param {HTMLElement} container
  */
-function bakeOfflineFallback(container) {
-  container.classList.add("is-offline");
-  const canvas = document.createElement("canvas");
-  canvas.width = 320;
-  canvas.height = 320;
-  canvas.className = "quantum-offline";
-  const ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d"));
-
-  const drawNoise = () => {
-    const imageData = ctx.createImageData(canvas.width, canvas.height);
-    const data = imageData.data;
-    for (let i = 0; i < data.length; i += 4) {
-      const value = Math.random() * 255;
-      data[i] = value;
-      data[i + 1] = value;
-      data[i + 2] = value;
-      data[i + 3] = 255;
-    }
-    ctx.putImageData(imageData, 0, 0);
-  };
-
-  drawNoise();
-  container.appendChild(canvas);
+function hideQuantumShader(container) {
+  container.hidden = true;
+  container.classList.add("is-unavailable");
+  document.querySelectorAll(".quantum-background-canvas").forEach((canvas) => {
+    canvas.setAttribute("hidden", "");
+    canvas.classList.add("is-unavailable");
+  });
 }
 
 function init() {
@@ -717,8 +701,14 @@ function init() {
         backgroundCamera.position.z = 7.5 + Math.cos(timeSeconds * 0.08) * 0.6;
         backgroundCamera.lookAt(0, 0, 0);
 
-        backgroundRenderer.render(backgroundScene, backgroundCamera);
-        renderer.render(waveScene, waveCamera);
+        try {
+          backgroundRenderer.render(backgroundScene, backgroundCamera);
+          renderer.render(waveScene, waveCamera);
+        } catch (error) {
+          console.error("[quantum-shader] rendering failed", error);
+          hideQuantumShader(container);
+          return;
+        }
         requestAnimationFrame(render);
       };
 
@@ -757,14 +747,8 @@ function init() {
       resize();
     })
     .catch((error) => {
-      if (
-        typeof window !== "undefined" &&
-        window.console &&
-        typeof window.console.error === "function"
-      ) {
-        window.console.error("[quantum-shader] three.js failed to load", error);
-      }
-      bakeOfflineFallback(container);
+      console.error("[quantum-shader] initialization failed", error);
+      hideQuantumShader(container);
     });
 }
 

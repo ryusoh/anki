@@ -53,7 +53,7 @@ describe("quantum_shader fallback", () => {
     delete globalThis.ResizeObserver;
   });
 
-  test("initializes and triggers offline fallback without three.js", async () => {
+  test("hides the shader without three.js instead of showing a fallback", async () => {
     Object.defineProperty(document, "readyState", {
       value: "complete",
       configurable: true,
@@ -63,7 +63,10 @@ describe("quantum_shader fallback", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    const offlineFallback = document.querySelector(".quantum-offline");
-    assert.ok(offlineFallback);
+    const container = document.querySelector(".quantum-widget");
+    assert.ok(container);
+    assert.strictEqual(container.hidden, true);
+    assert.ok(container.classList.contains("is-unavailable"));
+    assert.strictEqual(document.querySelector(".quantum-offline"), null);
   });
 });

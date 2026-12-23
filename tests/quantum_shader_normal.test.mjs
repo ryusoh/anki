@@ -263,4 +263,33 @@ describe("quantum_shader normal path", () => {
     dom.window.document.body.appendChild(input);
     input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowUp" }));
   });
+
+  test("hides the widget and background when a render frame fails", async () => {
+    Object.defineProperty(document, "readyState", {
+      value: "complete",
+      configurable: true,
+    });
+
+    const { WebGLRenderer } = await import("three");
+    const originalRender = WebGLRenderer.prototype.render;
+    WebGLRenderer.prototype.render = () => {
+      throw new Error("Render failure");
+    };
+
+    try {
+      await import(`../js/ambient/quantum_shader.js?t=${Date.now()}-render-error`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      const container = document.querySelector(".quantum-widget");
+      const background = document.querySelector(".quantum-background-canvas");
+      assert.ok(container);
+      assert.ok(background);
+      assert.strictEqual(container.hidden, true);
+      assert.strictEqual(background.hidden, true);
+      assert.ok(container.classList.contains("is-unavailable"));
+      assert.ok(background.classList.contains("is-unavailable"));
+    } finally {
+      WebGLRenderer.prototype.render = originalRender;
+    }
+  });
 });
