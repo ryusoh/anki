@@ -15,6 +15,9 @@ Anki's Qt WebView; there is no frontend build step (ES modules via import map).
 - **Interactive agent in chat:** Unattended automation is limited to GitHub
   Actions (Jules retired — `docs/lint-and-quality.md`). Edit Makefiles, configs,
   and deps when needed; when options are close, pick the best one and proceed.
+- Before finishing substantive tasks, check for friction. Run `/retro`
+  automatically for user corrections, repeated failures, avoidable
+  investigation or missing knowledge. Skip clean tasks silently.
 - **Shared checkout on `main`:** The user reviews diffs in VSCode and commits
   accepted work. If your edits vanish from `git status`, run
   `git log --oneline -3` once (user commit) and continue from `HEAD`.
