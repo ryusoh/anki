@@ -25,6 +25,9 @@ Anki's Qt WebView; there is no frontend build step (ES modules via import map).
   sweeps unrelated edits). Wider resets (`git reset --hard`, `git clean`,
   `git stash`, `git checkout -- <file>`) and `--no-verify` require explicit user
   confirmation.
+- After verification, only the originating coordinator runs `sibling-repo-sync`
+  once for reusable tooling, gate or shared agent improvements. Skip local-only
+  work and incoming syncs.
 - **Multi-step ledger:** Re-anchor from `git status`, `git log`, and
   `.agents/state/` (`tools/task_harness.py`) or the governing findings doc.
 
