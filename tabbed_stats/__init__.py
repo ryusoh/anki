@@ -240,6 +240,21 @@ def _create_stats_tab() -> None:
         print(f"[tabbed_stats] Error attaching stats page customizer: {e}", file=sys.stderr)
 
 
+def _install_add_current_note_guard(addcards: Any) -> None:
+    """Rebuild the embedded view instead of adding with a cleaned-up editor."""
+    original_add_current_note = addcards._add_current_note
+
+    def _guarded_add_current_note() -> None:
+        if addcards.editor.note is not None:
+            original_add_current_note()
+            return
+        if _addcards is addcards:
+            _close_addcards()
+            _create_addcards_tab()
+
+    addcards._add_current_note = _guarded_add_current_note
+
+
 def _create_addcards_tab() -> None:
     """Create AddCards inline in the main window."""
     global _addcards, _addcards_central
@@ -249,6 +264,8 @@ def _create_addcards_tab() -> None:
 
         if sip.isdeleted(_addcards):
             _addcards = None
+        elif _addcards.editor.note is None:
+            _close_addcards()
         else:
             # Already open, just switch to it. Never call _addcards.show():
             # the show() monkeypatch only exists during construction, so this
@@ -287,6 +304,7 @@ def _create_addcards_tab() -> None:
             del AddCards.show
 
     _addcards = addcards
+    _install_add_current_note_guard(addcards)
 
     # Register with dialog manager so Anki knows it's open
     aqt.dialogs._dialogs["AddCards"][1] = addcards
@@ -322,11 +340,8 @@ def _close_addcards() -> None:
         _addcards_central = None
 
     # AddCards may have closed itself (Escape, dialogs.closeAll on
-    # sync/profile close), leaving a dead wrapper — calling _close() on it
-    # raises RuntimeError inside saveGeom.
-    if not sip.isdeleted(_addcards):
-        # Let AddCards clean itself up properly
-        _addcards._close_event_has_cleaned_up = False
+    # sync/profile close), leaving a dead wrapper or an already-cleaned editor.
+    if not sip.isdeleted(_addcards) and _addcards._close_event_has_cleaned_up is not True:
         _addcards._close()
     _addcards = None
 

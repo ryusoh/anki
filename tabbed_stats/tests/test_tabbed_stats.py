@@ -115,6 +115,7 @@ def test_close_addcards_when_set():
     from tabbed_stats import _close_addcards
 
     mock_addcards = MagicMock()
+    mock_addcards._close_event_has_cleaned_up = False
     mock_central = MagicMock()
 
     tabbed_stats._addcards = mock_addcards
@@ -138,6 +139,7 @@ def test_close_addcards_when_central_none():
     from tabbed_stats import _close_addcards
 
     mock_addcards = MagicMock()
+    mock_addcards._close_event_has_cleaned_up = False
     tabbed_stats._addcards = mock_addcards
     tabbed_stats._addcards_central = None
 
@@ -233,6 +235,70 @@ def test_on_state_did_change():
         mock_close_stats.assert_not_called()
 
 
+def test_addcards_add_callback_rebuilds_cleaned_up_editor():
+    """A late Add callback must not call fields_check on a cleaned-up editor."""
+    import aqt
+
+    import tabbed_stats
+
+    class FakeAddCards:
+        def __init__(self, mw):
+            self.editor = MagicMock()
+            self.editor.note = MagicMock()
+            self._close_event_has_cleaned_up = False
+            self.original_add = MagicMock()
+
+        def _add_current_note(self):
+            self.original_add()
+
+        def centralWidget(self):
+            return MagicMock()
+
+        def hide(self):
+            pass
+
+    addcards_mod = MagicMock()
+    addcards_mod.AddCards = FakeAddCards
+    sys.modules['aqt.addcards'] = addcards_mod
+    aqt.addcards = addcards_mod
+
+    try:
+        tabbed_stats._create_addcards_tab()
+        addcards = tabbed_stats._addcards
+        addcards.editor.note = None
+        addcards._close_event_has_cleaned_up = True
+
+        with (
+            patch('tabbed_stats._close_addcards') as mock_close,
+            patch('tabbed_stats._create_addcards_tab') as mock_create,
+        ):
+            addcards._add_current_note()
+
+        addcards.original_add.assert_not_called()
+        mock_close.assert_called_once()
+        mock_create.assert_called_once()
+    finally:
+        tabbed_stats._addcards = None
+        tabbed_stats._addcards_central = None
+
+
+def test_close_addcards_does_not_clean_up_twice():
+    import tabbed_stats
+
+    mock_addcards = MagicMock()
+    mock_addcards._close_event_has_cleaned_up = True
+    tabbed_stats._addcards = mock_addcards
+    tabbed_stats._addcards_central = MagicMock()
+
+    try:
+        tabbed_stats._close_addcards()
+    finally:
+        tabbed_stats._addcards = None
+        tabbed_stats._addcards_central = None
+
+    mock_addcards._close.assert_not_called()
+
+
 def test_create_addcards_tab_leaves_addcards_class_dict_clean():
     """Regression: AddCards inherits show() from QWidget, so 'restoring' it by
     assignment plants the fetched sip unbound method into AddCards.__dict__,
@@ -255,6 +321,9 @@ def test_create_addcards_tab_leaves_addcards_class_dict_clean():
             return MagicMock()
 
         def hide(self):
+            pass
+
+        def _add_current_note(self):
             pass
 
     addcards_mod = MagicMock()
