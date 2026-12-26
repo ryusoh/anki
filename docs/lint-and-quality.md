@@ -189,13 +189,19 @@ so the branch commits are visible behind the merge commit).
 
 ## Mutation testing
 
-Scaffold only — **not part of any gate** (a full run multiplies the suite
-runtime by the mutant count). `make mutate-py` runs mutmut scoped to one
-small real addon (`strip_html_tags`, via `pyproject.toml [tool.mutmut]`) and
-prints the kill report; the weekly `.github/workflows/mutation-testing.yml`
-(Mondays 02:00 UTC, `continue-on-error`) runs it in CI, restores the
-`.mutmut-cache` incrementally, and uploads the report as an artifact.
-Surviving mutants are information for test authoring, not a failure.
+The Monday 02:00 UTC workflow runs `make mutate-py` on `strip_html_tags`.
+It caches mutmut metadata and uploads the console log and machine-readable
+counts as `mutmut-report`. A runner error fails this scheduled job. Surviving
+mutants are advisory and the job stays outside the PR gate.
+
+The scheduled Codex cloud task checks completed scheduled runs on `main`.
+For a failed run, inspect the first failing step and reproduce it. For a
+successful run, review the survivor list for a meaningful gap in add-on
+behavior. Verify a new test against both the original and the mutant.
+Open at most one draft PR on `codex/mutation-<run-id>` per run, including
+reruns. Leave merging to a human. Report suspected production defects and
+equivalent mutants for review. Keep assertions, scope and gates intact.
+The task runs outside Actions, so the workflow only needs read access.
 
 - Smoke run (2026-07-26): **849 mutants, 553 killed, 267 survived, 17
   no-cover, 12 timeouts — 65% kill ratio** in ~52s (16.45 mutations/s).
