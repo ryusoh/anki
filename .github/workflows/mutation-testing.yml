@@ -1,11 +1,8 @@
 name: Mutation testing (weekly, non-blocking)
 
-# Scheduled mutation-testing scaffold (docs/lint-and-quality.md "Mutation
-# testing"). Deliberately NOT a PR gate: a full mutation run multiplies the
-# suite runtime by the mutant count. mutmut is scoped to strip_html_tags via
-# pyproject.toml [tool.mutmut] and runs incrementally across weeks via the
-# .mutmut-cache restore below. The kill report is uploaded as an artifact;
-# surviving mutants never fail the job (continue-on-error).
+# Scheduled smoke test for strip_html_tags. Runner errors fail this job.
+# A completed run with surviving mutants is input for cloud review.
+# See docs/lint-and-quality.md for the triage policy.
 
 on:
   schedule:
@@ -19,6 +16,7 @@ permissions:
 jobs:
   mutate-py:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       # codeql[js/unpinned-tag] Pinned to actions/checkout@v4.2.2 SHA: 11bd71901bbe5b1630ceea73d27597364c9af683
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -33,18 +31,21 @@ jobs:
         # codeql[js/unpinned-tag] Pinned to actions/cache@v4 SHA: 0057852bfaa89a56745cba8c7296529d2fc39830
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: .mutmut-cache
-          key: mutmut-cache-${{ github.run_id }}
-          restore-keys: mutmut-cache-
+          path: |
+            mutants/**/*.meta
+            mutants/mutmut-stats.json
+          key: mutmut-v3-${{ hashFiles('requirements*.txt', 'pyproject.toml', 'conftest.py', 'strip_html_tags/**/*.py') }}
 
       - name: Install Python dependencies (runtime + dev/lint, pinned)
         run: pip install -r requirements-dev.txt
 
       # Surviving mutants are a report, not a failure — the job stays green.
       - name: Run mutmut (strip_html_tags smoke scope)
-        continue-on-error: true
+        shell: bash
         run: |
-          make mutate-py | tee mutmut-report.txt
+          make mutate-py 2>&1 | tee mutmut-report.txt
+          python -m mutmut export-cicd-stats
+          test -s mutants/mutmut-cicd-stats.json
 
       - name: Upload kill report
         if: always()
@@ -52,5 +53,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: mutmut-report
-          path: mutmut-report.txt
+          path: |
+            mutmut-report.txt
+            mutants/mutmut-cicd-stats.json
           retention-days: 30
