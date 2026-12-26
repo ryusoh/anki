@@ -47,12 +47,21 @@ const currentYearEndOffset = daysBetween(today, new Date(currentYear, 11, 31));
 const nextYearStartOffset = daysBetween(today, new Date(nextYear, 0, 1));
 const nextYearEndOffset = daysBetween(today, new Date(nextYear, 11, 31));
 
+// Keep the sparse hole away from boundaries used in min/max assertions.
+const calendarBoundaryOffsets = new Set([
+  currentYearEndOffset,
+  nextYearStartOffset,
+  nextYearEndOffset,
+]);
+let sparseHoleDay = 2;
+while (calendarBoundaryOffsets.has(sparseHoleDay)) sparseHoleDay++;
+
 // Entries covering today through well into next year, with a deliberate
-// hole (no entry for day 5) to prove filtering tolerates sparse data.
+// hole to prove filtering tolerates sparse data.
 function buildFutureDue() {
   const entries = [];
   for (let day = 0; day <= nextYearEndOffset; day++) {
-    if (day === 5) continue; // sparse hole
+    if (day === sparseHoleDay) continue;
     entries.push({ day, mature: day + 1, young: day * 2 });
   }
   return entries;
@@ -74,7 +83,10 @@ test("getFutureDueData: current-year calendar token keeps only this-year offsets
   const days = result.map((e) => e.day);
   assert.strictEqual(Math.min(...days), 0);
   assert.strictEqual(Math.max(...days), currentYearEndOffset);
-  assert.ok(!days.includes(5), "sparse hole must not reappear as an entry");
+  assert.ok(
+    !days.includes(sparseHoleDay),
+    "sparse hole must not reappear as an entry",
+  );
   assert.ok(
     days.every((d) => d <= currentYearEndOffset),
     "no offset should exceed the end of the current year",
