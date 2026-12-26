@@ -198,9 +198,12 @@ The scheduled Codex cloud task checks completed scheduled runs on `main`.
 For a failed run, inspect the first failing step and reproduce it. For a
 successful run, review the survivor list for a meaningful gap in add-on
 behavior. Verify a new test against both the original and the mutant.
-Open at most one draft PR on `codex/mutation-<run-id>` per run, including
-reruns. Leave merging to a human. Report suspected production defects and
-equivalent mutants for review. Keep assertions, scope and gates intact.
+Open at most one PR on `codex/mutation-<run-id>` per run, including reruns. The cloud task
+can automatically merge focused tests and low-risk runner repairs after
+targeted mutation testing, CI and automated review pass on the verified
+revision. Respect branch protections, holds and unresolved findings.
+Keep assertions, mutation scope, score floors and gates intact. Report
+suspected production defects and equivalent mutants for review.
 The task runs outside Actions, so the workflow only needs read access.
 
 - Smoke run (2026-07-26): **849 mutants, 553 killed, 267 survived, 17
