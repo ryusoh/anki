@@ -126,6 +126,27 @@ regression (complexity-reduction refactors work the backlog down):
   the measured ranks. Find targets with
   `.venv/bin/python3 -m radon cc <dirs> -s -n B`.
 
+## Work order checks
+
+Use `python3 -m tools.task_harness init <doc>` from the repository root.
+Pass `--state-file <ledger>` before subsequent subcommands. The ledger pins
+each order’s scope, acceptance criteria, verification command and declared
+protected checks. List existing tracked files or directories under
+`**Protected**` as comma-separated repository paths. A changed check blocks
+resume. Review intended changes separately and register a fresh plan.
+
+After checking the behavior, use `record-commit <gate> <sha>`. The commit
+must be reachable from HEAD and touch the declared scope. `reconcile` and
+`verify-all` recheck that evidence. The ledger verifies Git history only.
+Keep test results and a counterexample with the handoff.
+
+Use `record-failure <gate> --expected <result> --actual <observation> --attempt <approach>`
+for a failed check. Supply summaries of up to 240 characters each. Omit
+credentials, raw logs and private card data. `render-worker-prompt <gate>`
+includes past attempts. A repeated identical failure or three failed attempts
+halts automatic retries. The coordinator reviews the evidence and can record
+a verified fix or defer the order with `skip <gate> --reason <reason>`.
+
 ## Documentation-structure gate (`make docs-check`)
 
 `make docs-check` runs `tools/doc_structure.py check`, a stdlib-only audit of

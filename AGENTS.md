@@ -33,6 +33,9 @@ Anki's Qt WebView; there is no frontend build step (ES modules via import map).
   work and incoming syncs.
 - **Multi-step ledger:** Re-anchor from `git status`, `git log`, and
   `.agents/state/` (`tools/task_harness.py`) or the governing findings doc.
+  Follow [work order checks](docs/lint-and-quality.md#work-order-checks).
+  Challenge important claims with a counterexample. Report the hardest change
+  to undo, untested behavior and decisions made without user input.
 
 ## Hard Invariants
 
