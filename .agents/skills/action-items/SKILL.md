@@ -36,11 +36,19 @@ Replace or extend the doc's action-items section with:
      (two-line pointer only; design it via `docs/delegation-specs.md` before
      implementing)
 
+   Use a heading like `### Work Order 1: Handle empty input [low]`.
+   Existing `### WO-02 Title` headings also work.
    Each order specifies **File**, **Find** (exact unique anchor), **Change**,
+   **Accept** (observable outcome and counterexample), **Protected** (existing
+   acceptance tests to preserve, using comma-separated repository paths),
    **Verify** (scoped commands like `make test-py SUITE=<addon>/tests`,
    `make test-addon ADDON=<dir>`, `npx stylelint <file>`), and a one-line
    guardrail for any verified trap (fallback path, execution order, minified
    twin).
+
+Use one line per field, such as `- **Protected**: tests/test_example.py`.
+Use a separate reviewed order when the acceptance test itself needs changing.
+Omit Protected when no existing check applies and specify a regression test.
 
 ## Finish
 

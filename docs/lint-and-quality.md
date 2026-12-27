@@ -126,6 +126,27 @@ regression (complexity-reduction refactors work the backlog down):
   the measured ranks. Find targets with
   `.venv/bin/python3 -m radon cc <dirs> -s -n B`.
 
+## Work order checks
+
+Use `python3 -m tools.task_harness init <doc>` from the repository root.
+Pass `--state-file <ledger>` before subsequent subcommands. The ledger pins
+each order’s scope, acceptance criteria, verification command and declared
+protected checks. List existing tracked files or directories under
+`**Protected**` as comma-separated repository paths. A changed check blocks
+resume. Review intended changes separately and register a fresh plan.
+
+After checking the behavior, use `record-commit <gate> <sha>`. The commit
+must be reachable from HEAD and touch the declared scope. `reconcile` and
+`verify-all` recheck that evidence. The ledger verifies Git history only.
+Keep test results and a counterexample with the handoff.
+
+Use `record-failure <gate> --expected <result> --actual <observation> --attempt <approach>`
+for a failed check. Supply summaries of up to 240 characters each. Omit
+credentials, raw logs and private card data. `render-worker-prompt <gate>`
+includes past attempts. A repeated identical failure or three failed attempts
+halts automatic retries. The coordinator reviews the evidence and can record
+a verified fix or defer the order with `skip <gate> --reason <reason>`.
+
 ## Documentation-structure gate (`make docs-check`)
 
 `make docs-check` runs `tools/doc_structure.py check`, a stdlib-only audit of
@@ -189,13 +210,22 @@ so the branch commits are visible behind the merge commit).
 
 ## Mutation testing
 
-Scaffold only — **not part of any gate** (a full run multiplies the suite
-runtime by the mutant count). `make mutate-py` runs mutmut scoped to one
-small real addon (`strip_html_tags`, via `pyproject.toml [tool.mutmut]`) and
-prints the kill report; the weekly `.github/workflows/mutation-testing.yml`
-(Mondays 02:00 UTC, `continue-on-error`) runs it in CI, restores the
-`.mutmut-cache` incrementally, and uploads the report as an artifact.
-Surviving mutants are information for test authoring, not a failure.
+The Monday 02:00 UTC workflow runs `make mutate-py` on `strip_html_tags`.
+It caches mutmut metadata and uploads the console log and machine-readable
+counts as `mutmut-report`. A runner error fails this scheduled job. Surviving
+mutants are advisory and the job stays outside the PR gate.
+
+The scheduled Codex cloud task checks completed scheduled runs on `main`.
+For a failed run, inspect the first failing step and reproduce it. For a
+successful run, review the survivor list for a meaningful gap in add-on
+behavior. Verify a new test against both the original and the mutant.
+Open at most one PR on `codex/mutation-<run-id>` per run, including reruns. The cloud task
+can automatically merge focused tests and low-risk runner repairs after
+targeted mutation testing, CI and automated review pass on the verified
+revision. Respect branch protections, holds and unresolved findings.
+Keep assertions, mutation scope, score floors and gates intact. Report
+suspected production defects and equivalent mutants for review.
+The task runs outside Actions, so the workflow only needs read access.
 
 - Smoke run (2026-07-26): **849 mutants, 553 killed, 267 survived, 17
   no-cover, 12 timeouts — 65% kill ratio** in ~52s (16.45 mutations/s).

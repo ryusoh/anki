@@ -10,6 +10,7 @@ Usage::
     python3 -m tools.task_harness current
     python3 -m tools.task_harness reconcile
     python3 -m tools.task_harness render-worker-prompt 1
+    python3 -m tools.task_harness record-failure 1 --expected x --actual y --attempt z
     python3 -m tools.task_harness record-commit 1 <commit_sha>
     python3 -m tools.task_harness status
     python3 -m tools.task_harness verify-all
@@ -20,10 +21,15 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if __package__ and not TYPE_CHECKING:
+    from . import task_evidence as evidence
+else:
+    import task_evidence as evidence
 
 
 @dataclass
@@ -33,10 +39,13 @@ class GateItem:
     title: str
     tag: str
     file: str
-    status: str  # PENDING, IN_PROGRESS, DONE, SKIPPED, FAILED
+    status: str  # PENDING, IN_PROGRESS, DONE, SKIPPED, FAILED, ESCALATED
     commit: str | None = None
     verification: str | None = None
     notes: str | None = None
+    acceptance: str = ""
+    protected: str = ""
+    failures: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -47,6 +56,7 @@ class TaskState:
     current_gate_index: int
     gates: list[GateItem]
     mounts: dict[str, list[str]] | None = None
+    contract_digest: str = ""
 
 
 def extract_mounts(gates: list[GateItem]) -> dict[str, list[str]]:
@@ -68,36 +78,23 @@ def extract_mounts(gates: list[GateItem]) -> dict[str, list[str]]:
 
 def parse_work_orders(markdown_content: str, source_doc: str = "") -> TaskState:
     """Parse work orders from markdown content."""
-    # Matches: ### Work Order 1: Title or ### Item 1: Title
     pattern = re.compile(
-        r"###\s+(?:Work Order|Item)\s+(\d+):\s+([^\n]+)(.*?)(?=(?:###\s+(?:Work Order|Item)\s+\d+:|$))",
-        re.DOTALL | re.IGNORECASE,
+        r"^#{2,5}[ \t]+(?:Work Order[ \t]+|Item[ \t]+|WO-)(\d+)\b[ \t:—-]*([^\n]*)$",
+        re.MULTILINE | re.IGNORECASE,
     )
-
+    matches = list(pattern.finditer(markdown_content))
     gates: list[GateItem] = []
-    for match in pattern.finditer(markdown_content):
+    for index, match in enumerate(matches):
         num = int(match.group(1))
         title = match.group(2).strip()
-        body = match.group(3).strip()
+        if num < 1 or not title:
+            raise ValueError("Expected a positive work order number and a title")
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(markdown_content)
+        body = markdown_content[match.end() : end].strip()
 
-        # Extract tags: [low], [trivial], [skip], [visual], [docs]
-        tag_match = re.search(r"\[(trivial|low|visual|skip|docs)\]", body, re.IGNORECASE)
-        tag = tag_match.group(1).lower() if tag_match else "standard"
+        tag = evidence.order_tag(title, body)
 
-        # Extract file: - **File**: `path`, - **Files**: path1, path2, or in `path`
-        file_match = re.search(
-            r"-\s+\*\*(?:Files?|Targets?)\*\*:\s*`?([^\n`]+)`?", body, re.IGNORECASE
-        )
-        if not file_match:
-            file_match = re.search(
-                r"-\s+\*\*Find(?:\s+Anchor)?:\*\*.*?in\s+`?([^\n`]+)`?", body, re.IGNORECASE
-            )
-        target_file = file_match.group(1).strip() if file_match else ""
-
-        # Extract verify command
-        verify_match = re.search(r"-\s+\*\*Verify\*\*:\s*`?([^\n`]+)`?", body, re.IGNORECASE)
-        verify_cmd = verify_match.group(1).strip() if verify_match else None
-
+        target_file, acceptance, verify_cmd = evidence.contract_fields(body)
         initial_status = "SKIPPED" if tag == "skip" else "PENDING"
 
         gates.append(
@@ -108,7 +105,9 @@ def parse_work_orders(markdown_content: str, source_doc: str = "") -> TaskState:
                 tag=tag,
                 file=target_file,
                 status=initial_status,
-                verification=verify_cmd,
+                verification=verify_cmd or None,
+                acceptance=acceptance,
+                protected=evidence.protected_paths(body),
             )
         )
 
@@ -136,6 +135,7 @@ def save_state(state: TaskState, state_file: Path) -> None:
     state_file.parent.mkdir(parents=True, exist_ok=True)
     data = {
         "task_id": state.task_id,
+        "contract_digest": state.contract_digest,
         "source_doc": state.source_doc,
         "total_gates": state.total_gates,
         "current_gate_index": state.current_gate_index,
@@ -153,6 +153,7 @@ def load_state(state_file: Path) -> TaskState:
     gates = [GateItem(**g) for g in data.get("gates", [])]
     return TaskState(
         task_id=data.get("task_id", "task"),
+        contract_digest=data.get("contract_digest", ""),
         source_doc=data.get("source_doc", ""),
         total_gates=data.get("total_gates", len(gates)),
         current_gate_index=data.get("current_gate_index", 0),
@@ -162,17 +163,8 @@ def load_state(state_file: Path) -> TaskState:
 
 
 def validate_commit(repo_root: Path, commit_sha: str) -> bool:
-    """Verify that commit_sha exists in git history."""
-    try:
-        res = subprocess.run(
-            ["git", "cat-file", "-e", f"{commit_sha}^{{commit}}"],
-            cwd=repo_root,
-            capture_output=True,
-            check=False,
-        )
-        return res.returncode == 0
-    except OSError:
-        return False
+    """Check that the revision identifies a reachable commit."""
+    return evidence.verified_commit(repo_root, commit_sha) is not None
 
 
 def derive_scoped_tools(target_file: str) -> list[str]:
@@ -189,16 +181,19 @@ def derive_scoped_tools(target_file: str) -> list[str]:
     return ["view_file", "replace_file_content", "scoped verify command"]
 
 
+def _gate(state: TaskState, query: str) -> GateItem:
+    key = query.strip().lower()
+    for gate in state.gates:
+        if key in (str(gate.number), gate.id.lower()):
+            return gate
+    raise ValueError(f"Gate '{query}' not found in task '{state.task_id}'.")
+
+
 def render_worker_prompt(state: TaskState, gate_query: str) -> str:
-    """Render a hermetic, zero-tacit-context prompt for an ephemeral worker agent."""
-    query = str(gate_query).strip().lower()
-    target = None
-    for g in state.gates:
-        if str(g.number) == query or g.id.lower() == query:
-            target = g
-            break
-    if not target:
-        raise ValueError(f"Gate '{gate_query}' not found in task '{state.task_id}'.")
+    """Render the approved work order and bounded repair context."""
+    target = _gate(state, str(gate_query))
+    if target.status in ("ESCALATED", "SKIPPED", "DONE"):
+        raise ValueError(f"Gate {target.number} is {target.status}. Stop for coordinator review.")
 
     target_file_str = target.file if target.file else "(see work order)"
     verify_str = target.verification if target.verification else "make verify"
@@ -217,27 +212,35 @@ Do not assume any conversational history from previous steps. All state is exter
 - **Title**: {target.title}
 - **Target File**: `{target_file_str}`
 - **Tag**: `[{target.tag}]`
+- **Acceptance**: {target.acceptance or target.title}
+- **Protected checks**: {target.protected or "Preserve the acceptance tests"}
 - **Verify Command**: `{verify_str}`
 - **Scoped Toolset (OCS Routing)**: {tools_str}
+
+{evidence.feedback(target)}
 
 ## Execution Instructions
 1. **Locate & Read**: Inspect the target file `{target_file_str}`.
 2. **Atomic Modification**: Make only the minimal changes required for this work order. Never perform drive-by edits.
-3. **Verify**: Execute the verification command `{verify_str}` and ensure all checks pass.
-4. **Report**: Return a concise summary of modified files and verification results.
+3. **Verify**: Run `{verify_str}` unchanged. Try a counterexample and show the result before and after the fix. Never weaken the acceptance checks.
+4. **Report**: List the evidence, hardest change to undo, untested behavior and decisions made without user input.
 """
 
 
 def reconcile_state(state: TaskState, repo_root: Path) -> tuple[bool, GateItem | None, str]:
-    """Reconcile state against git repository ground truth (Orion state convergence)."""
-    # 1. Verify recorded commits
+    """Recheck pinned commits and keep every unresolved gate visible."""
+    plan = (repo_root / state.source_doc).read_text(encoding="utf-8")
+    evidence.validate_plan(state, parse_work_orders(plan), repo_root, plan)
     for g in state.gates:
-        if g.commit and g.status != "SKIPPED":
-            if validate_commit(repo_root, g.commit):
-                g.status = "DONE"
+        if g.status == "DONE":
+            commit = evidence.verified_commit(repo_root, g.commit, g.file, g.protected)
+            if not commit:
+                g.status = "FAILED"
+                g.notes = "Recorded commit is missing, unreachable or violates the work order."
+            else:
+                g.commit = commit
 
-    # 2. Find Program Counter (first uncompleted gate)
-    pending_gates = [g for g in state.gates if g.status in ("PENDING", "IN_PROGRESS")]
+    pending_gates = [g for g in state.gates if g.status not in {"DONE", "SKIPPED"}]
     pc = pending_gates[0] if pending_gates else None
     converged = pc is None
 
@@ -259,7 +262,7 @@ def reconcile_state(state: TaskState, repo_root: Path) -> tuple[bool, GateItem |
     return converged, pc, "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> int:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Task harness state ledger for autonomous agent gate management."
     )
@@ -295,6 +298,8 @@ def main(argv: list[str] | None = None) -> int:
     record_parser.add_argument("gate", help="Gate number or ID (e.g. 1 or gate-1)")
     record_parser.add_argument("commit", help="Commit SHA hash")
 
+    evidence.add_failure_parser(sub)
+
     # skip <gate_num>
     skip_parser = sub.add_parser("skip", help="Mark a gate as skipped.")
     skip_parser.add_argument("gate", help="Gate number or ID")
@@ -303,22 +308,51 @@ def main(argv: list[str] | None = None) -> int:
     # verify-all
     sub.add_parser("verify-all", help="Verify all gates are done or skipped.")
 
-    args = parser.parse_args(argv)
+    return parser
+
+
+def _initialise(args: argparse.Namespace) -> int:
+    repo = args.repo
+    doc_path = repo / args.doc
+    source = doc_path.relative_to(repo) if doc_path.is_relative_to(repo) else doc_path
+    plan = doc_path.read_text(encoding="utf-8")
+    state = parse_work_orders(plan, str(source))
+    evidence.validate_plan(state, state, repo, plan)
+    state_file = args.state_file or get_default_state_path(repo, state.task_id)
+    if state_file.exists():
+        raise ValueError("Existing task. Resume or choose a fresh --state-file.")
+    save_state(state, state_file)
+    print(f"Initialized {state.total_gates} gates from {doc_path.name} -> {state_file}")
+    return 0
+
+
+def _update(args: argparse.Namespace, state: TaskState, state_file: Path) -> int:
+    target = _gate(state, args.gate)
+    if args.command == "record-commit":
+        if target.status in {"SKIPPED", "DONE"}:
+            raise ValueError("Gate is already closed")
+        sha = evidence.verified_commit(args.repo, args.commit, target.file, target.protected)
+        if not sha:
+            raise ValueError(
+                "Expected a reachable commit touching the scope and preserving protected checks"
+            )
+        target.status, target.commit = "DONE", sha
+    elif args.command == "record-failure":
+        evidence.record_failure(target, args)
+    elif args.command == "skip":
+        if not args.reason.strip() or target.status == "DONE":
+            raise ValueError("Skip needs an open gate and a reason")
+        target.status, target.notes, target.commit = "SKIPPED", args.reason.strip(), None
+    save_state(state, state_file)
+    print(f"Gate {target.number} {target.status} {target.commit or ''}".rstrip())
+    return int(target.status == "ESCALATED")
+
+
+def _execute(args: argparse.Namespace) -> int:
     repo = args.repo
 
     if args.command == "init":
-        doc_path = args.doc if args.doc.is_absolute() else repo / args.doc
-        if not doc_path.is_file():
-            print(f"Error: Doc not found: {doc_path}", file=sys.stderr)
-            return 1
-        content = doc_path.read_text(encoding="utf-8")
-        state = parse_work_orders(
-            content, str(doc_path.relative_to(repo) if doc_path.is_relative_to(repo) else doc_path)
-        )
-        state_file = args.state_file or get_default_state_path(repo, state.task_id)
-        save_state(state, state_file)
-        print(f"Initialized {state.total_gates} gates from {doc_path.name} -> {state_file}")
-        return 0
+        return _initialise(args)
 
     state_file = args.state_file or get_default_state_path(repo, "task-workflow")
     # If default doesn't exist, pick the newest json file in .agents/state/
@@ -334,11 +368,18 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     state = load_state(state_file)
+    converged, pc, summary = reconcile_state(state, repo)
+    if args.command in {"reconcile", "verify-all"}:
+        save_state(state, state_file)
+        print(summary)
+        if args.command == "verify-all":
+            return int(not converged)
+        return int(any(g.status in {"FAILED", "ESCALATED"} for g in state.gates))
 
     if args.command == "status":
         done = sum(1 for g in state.gates if g.status == "DONE")
         skipped = sum(1 for g in state.gates if g.status == "SKIPPED")
-        pending = sum(1 for g in state.gates if g.status in ("PENDING", "IN_PROGRESS"))
+        pending = state.total_gates - done - skipped
         print(f"Task: {state.task_id} ({state.source_doc})")
         print(f"Progress: {done}/{state.total_gates} done, {skipped} skipped, {pending} pending")
         for g in state.gates:
@@ -347,78 +388,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "current":
-        pending_gates = [g for g in state.gates if g.status in ("PENDING", "IN_PROGRESS")]
-        if not pending_gates:
-            print(json.dumps({"status": "ALL_GATES_COMPLETED"}))
-            return 0
-        current_gate = pending_gates[0]
-        print(json.dumps(asdict(current_gate), indent=2))
+        print(json.dumps(asdict(pc) if pc else {"status": "ALL_GATES_COMPLETED"}, indent=2))
         return 0
-
-    if args.command == "reconcile":
-        converged, pc, summary = reconcile_state(state, repo)
-        save_state(state, state_file)
-        print(summary)
-        return 0 if converged else 0
 
     if args.command == "render-worker-prompt":
-        try:
-            prompt = render_worker_prompt(state, args.gate)
-            print(prompt)
-            return 0
-        except ValueError as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
-
-    if args.command == "record-commit":
-        gate_query = str(args.gate).strip().lower()
-        target = None
-        for g in state.gates:
-            if str(g.number) == gate_query or g.id.lower() == gate_query:
-                target = g
-                break
-        if not target:
-            print(f"Error: Gate '{args.gate}' not found.", file=sys.stderr)
-            return 1
-        if not validate_commit(repo, args.commit):
-            print(
-                f"Warning: Commit '{args.commit}' not verified in git, recording anyway.",
-                file=sys.stderr,
-            )
-        target.status = "DONE"
-        target.commit = args.commit
-        save_state(state, state_file)
-        print(f"Recorded Gate {target.number} as DONE with commit {args.commit}")
+        print(render_worker_prompt(state, args.gate))
         return 0
 
-    if args.command == "skip":
-        gate_query = str(args.gate).strip().lower()
-        target = None
-        for g in state.gates:
-            if str(g.number) == gate_query or g.id.lower() == gate_query:
-                target = g
-                break
-        if not target:
-            print(f"Error: Gate '{args.gate}' not found.", file=sys.stderr)
-            return 1
-        target.status = "SKIPPED"
-        if args.reason:
-            target.notes = args.reason
-        save_state(state, state_file)
-        print(f"Marked Gate {target.number} as SKIPPED")
-        return 0
+    return _update(args, state, state_file)
 
-    if args.command == "verify-all":
-        unresolved = [g for g in state.gates if g.status in ("PENDING", "IN_PROGRESS", "FAILED")]
-        if unresolved:
-            print(f"Error: {len(unresolved)} gates unresolved:", file=sys.stderr)
-            for g in unresolved:
-                print(f"  - Gate {g.number}: {g.title} [{g.status}]", file=sys.stderr)
-            return 1
-        print(f"All {state.total_gates} gates verified (done or skipped).")
-        return 0
 
-    return 0
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        return _execute(args)
+    except (ValueError, OSError, TypeError, KeyError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

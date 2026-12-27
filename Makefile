@@ -483,7 +483,7 @@ bot-pr-check:
 
 # Mutation-testing scaffold (docs/lint-and-quality.md) — deliberately NOT part
 # of VERIFY_GATE: a full run multiplies the suite runtime by the mutant count.
-# mutmut works incrementally (cache: .mutmut-cache/, sandbox: mutants/) and is
+# mutmut works incrementally (metadata in mutants/) and is
 # scoped to strip_html_tags via pyproject.toml [tool.mutmut]. The weekly
 # mutation-testing.yml workflow runs this and uploads the kill report.
 mutate-py:
