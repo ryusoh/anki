@@ -15,6 +15,13 @@
 
   window.__scSixMonthMode = window.__scSixMonthMode || false;
   window.__scActivating = window.__scActivating || false;
+  window.__scRangeRevision = window.__scRangeRevision || 0;
+  const deactivationHandlerRadios =
+    window.__scDeactivationHandlerRadios || new WeakSet();
+  const activationHandlerRadios =
+    window.__scSixMonthHandlerRadios || new WeakSet();
+  window.__scDeactivationHandlerRadios = deactivationHandlerRadios;
+  window.__scSixMonthHandlerRadios = activationHandlerRadios;
 
   // ======= ONE-TIME SETUP: Fetch interceptor =======
   if (!window.__scFetchPatched) {
@@ -300,6 +307,27 @@
     return true;
   }
 
+  function getGraphTitle(el) {
+    for (let d = 0; d < 8 && el; d++) {
+      const heading = el.querySelector(".graph-title, h1, h2, h3, h4, h5, h6");
+      if (heading) return (heading.textContent || "").trim();
+      el = el.parentElement;
+    }
+    return "";
+  }
+
+  function attachSixMonthHandler(radio) {
+    if (activationHandlerRadios.has(radio)) return;
+    activationHandlerRadios.add(radio);
+    radio.addEventListener("change", function () {
+      if (!radio.checked) return;
+      activateSixMonthMode();
+      setTimeout(function () {
+        radio.checked = true;
+      }, 350);
+    });
+  }
+
   function triggerRefetch() {
     const rangeBox = document.querySelector(".range-box");
     if (!rangeBox) return;
@@ -320,6 +348,7 @@
   }
 
   function activateSixMonthMode() {
+    window.__scRangeRevision++;
     window.__scSixMonthMode = true;
     window.__scActivating = true;
     window.__scOnFetchComplete = null;
@@ -358,6 +387,7 @@
   }
 
   function deactivateSixMonthMode(clickedRadio) {
+    const rangeRevision = ++window.__scRangeRevision;
     window.__scSixMonthMode = false;
     const sixRadios = document.querySelectorAll("[data-six-month-radio]");
     for (var i = 0; i < sixRadios.length; i++) sixRadios[i].checked = false;
@@ -365,59 +395,38 @@
     for (let s = 0; s < synced.length; s++)
       synced[s].removeAttribute("data-sc-synced");
 
-    let graphTitle = "",
-      clickedValue = clickedRadio ? clickedRadio.value : "";
-    if (clickedRadio) {
-      let el = clickedRadio;
-      for (var i = 0; i < 8 && el; i++) {
-        const h = el.querySelector(".graph-title, h1, h2, h3, h4, h5, h6");
-        if (h) {
-          graphTitle = (h.textContent || "").trim();
-          break;
-        }
-        el = el.parentElement;
-      }
-    }
+    const clickedValue = clickedRadio ? clickedRadio.value : "";
+    const graphTitle = clickedRadio ? getGraphTitle(clickedRadio) : "";
 
     let restored = false;
     const executeRestore = function () {
-      if (restored) return;
+      if (restored || rangeRevision !== window.__scRangeRevision) return;
       restored = true;
-      if (!graphTitle || clickedValue === "") return;
+      if (window.__scSixMonthMode || !graphTitle || clickedValue === "") return;
       const allRadios = document.querySelectorAll(
         "input[type='radio'][value='" + clickedValue + "']",
       );
       for (let i = 0; i < allRadios.length; i++) {
-        let r = allRadios[i],
-          el = r,
-          foundMatch = false;
-        for (let d = 0; d < 8 && el; d++) {
-          const h = el.querySelector(".graph-title, h1, h2, h3, h4, h5, h6");
-          if (h && (h.textContent || "").trim() === graphTitle) {
-            foundMatch = true;
+        const r = allRadios[i];
+        if (r.closest && r.closest(".range-box")) continue;
+        if (getGraphTitle(r) !== graphTitle) continue;
+        window.__scActivating = true;
+        r.click();
+        let container = r;
+        for (let c = 0; c < 8 && container; c++) {
+          const siblingRadios = container.querySelectorAll(
+            "input[type='radio']",
+          );
+          if (siblingRadios.length >= 4) {
+            for (let j = 0; j < siblingRadios.length; j++)
+              siblingRadios[j].checked =
+                siblingRadios[j].value === clickedValue;
             break;
           }
-          el = el.parentElement;
+          container = container.parentElement;
         }
-        if (foundMatch) {
-          window.__scActivating = true;
-          r.click();
-          let container = r;
-          for (let c = 0; c < 8 && container; c++) {
-            const siblingRadios = container.querySelectorAll(
-              "input[type='radio']",
-            );
-            if (siblingRadios.length >= 4) {
-              for (let j = 0; j < siblingRadios.length; j++)
-                siblingRadios[j].checked =
-                  siblingRadios[j].value === clickedValue;
-              break;
-            }
-            container = container.parentElement;
-          }
-          window.__scActivating = false;
-          break;
-        }
+        window.__scActivating = false;
+        break;
       }
     };
 
@@ -444,9 +453,19 @@
       }
     }
 
-    // Fallback: guarantee executeRestore runs even if __scOnFetchComplete
-    // never fires (e.g. range-box click didn't trigger a fetch).
-    setTimeout(executeRestore, 500);
+    // Fallback: restore both ranges if the fetch callback never fires.
+    setTimeout(function () {
+      if (rangeRevision !== window.__scRangeRevision) return;
+      const currentRangeBox = document.querySelector(".range-box");
+      const allRadio = currentRangeBox
+        ? currentRangeBox.querySelector("input[type='radio'][value='2']")
+        : null;
+      if (allRadio && !allRadio.checked) {
+        window.__scOnFetchComplete = null;
+        allRadio.click();
+      }
+      executeRestore();
+    }, 500);
   }
 
   // ======= Main DOM manipulation =======
@@ -544,13 +563,32 @@
     for (let ti = 0; ti < allLabels.length; ti++) {
       const label = allLabels[ti];
       if (label.closest && label.closest(".range-box")) continue;
-      if (label.getAttribute("data-six-month-added")) continue;
       var inp = label.querySelector("input[type='radio']");
       if (!inp || inp.value !== "1") continue;
       const parent = label.parentElement;
       if (!parent || !isGraphRangeGroup(parent) || !isTimeSeriesGraph(parent))
         continue;
 
+      const nativeRadios = parent.querySelectorAll(
+        "input[type='radio']:not([data-six-month-radio])",
+      );
+      for (let ni = 0; ni < nativeRadios.length; ni++) {
+        if (deactivationHandlerRadios.has(nativeRadios[ni])) continue;
+        deactivationHandlerRadios.add(nativeRadios[ni]);
+        nativeRadios[ni].addEventListener(
+          "click",
+          function () {
+            if (window.__scActivating) return;
+            if (window.__scSixMonthMode) deactivateSixMonthMode(this);
+            else window.__scRangeRevision++;
+          },
+          true,
+        );
+      }
+
+      const existingSixRadio = parent.querySelector("[data-six-month-radio]");
+      if (existingSixRadio) attachSixMonthHandler(existingSixRadio);
+      if (label.getAttribute("data-six-month-added")) continue;
       label.setAttribute("data-six-month-added", "true");
       const sixLabel = document.createElement("label");
       sixLabel.setAttribute("data-six-month-label", "true");
@@ -562,33 +600,7 @@
       sixLabel.appendChild(document.createTextNode(" 6\u304B\u6708"));
       label.after(sixLabel);
 
-      sixRadio.addEventListener(
-        "change",
-        (function (radio) {
-          return function () {
-            activateSixMonthMode();
-            setTimeout(function () {
-              radio.checked = true;
-            }, 350);
-          };
-        })(sixRadio),
-      );
-
-      const nativeRadios = parent.querySelectorAll(
-        "input[type='radio']:not([data-six-month-radio])",
-      );
-      for (let ni = 0; ni < nativeRadios.length; ni++) {
-        if (nativeRadios[ni].getAttribute("data-sc-deact")) continue;
-        nativeRadios[ni].setAttribute("data-sc-deact", "true");
-        nativeRadios[ni].addEventListener(
-          "click",
-          function () {
-            if (window.__scSixMonthMode && !window.__scActivating)
-              deactivateSixMonthMode(this);
-          },
-          true,
-        );
-      }
+      attachSixMonthHandler(sixRadio);
 
       if (window.__scSixMonthMode) {
         if (!parent.getAttribute("data-sc-synced")) {
