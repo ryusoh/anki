@@ -78,7 +78,9 @@ When the change ships as a PR (branch off `main` per AGENTS.md):
    gh can resolve the wrong head in shared checkouts, so pass both flags.
    Title is a Conventional Commit subject ≤ 72 chars (squash merges use it
    verbatim); the body carries what & why, verification commands with
-   pasted results, and "no visual surface".
+   pasted results, and "no visual surface" or "visual — human review required (draft)".
+   Publish PR artifacts per `docs/lint-and-quality.md` on substantive PRs.
+   Refresh them after revisions, checks and independent review.
 2. Wait for green with `gh pr checks <N> --repo ryusoh/anki --watch`
    (exits non-zero on failure; background it for long suites). Never parse
    the checks table yourself — check names contain spaces (e.g.
