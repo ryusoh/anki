@@ -18,6 +18,9 @@ Anki's Qt WebView; there is no frontend build step (ES modules via import map).
 - Before finishing substantive tasks, check for friction. Run `/retro`
   automatically for user corrections, repeated failures, avoidable
   investigation or missing knowledge. Skip clean tasks silently.
+- [Automated Codex approval](docs/lint-and-quality.md#automated-codex-approval)
+  records a review on one commit. Required human sign-off and merge checks
+  still apply.
 - **Shared checkout on `main`:** The user reviews diffs in VSCode and commits
   accepted work. If your edits vanish from `git status`, run
   `git log --oneline -3` once (user commit) and continue from `HEAD`.
