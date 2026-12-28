@@ -457,9 +457,11 @@
     setTimeout(function () {
       if (rangeRevision !== window.__scRangeRevision) return;
       const currentRangeBox = document.querySelector(".range-box");
-      const allRadio = currentRangeBox
-        ? currentRangeBox.querySelector("input[type='radio'][value='2']")
-        : null;
+      const allHistoryRadios = currentRangeBox
+        ? currentRangeBox.querySelectorAll("input[type='radio'][value='2']")
+        : [];
+      // Collection shares value 2 with All history; history is the last match.
+      const allRadio = allHistoryRadios[allHistoryRadios.length - 1] || null;
       if (allRadio && !allRadio.checked) {
         window.__scOnFetchComplete = null;
         allRadio.click();
