@@ -150,7 +150,7 @@ def eligible(repo: str, pr: Row) -> bool:
         and pr["headRefOid"]
         and (pr["headRepository"] or {}).get("nameWithOwner") == repo
         and (pr["author"] or {}).get("login") not in (None, "github-actions", "github-actions[bot]")
-        and pr["reviewDecision"] != "CHANGES_REQUESTED"
+        and pr["reviewDecision"] in (None, "APPROVED")
         and pr["reviewRequests"]["totalCount"] == 0
         and not labels["pageInfo"]["hasNextPage"]
         and not any(label["name"].casefold() in HOLD_LABELS for label in labels["nodes"])
@@ -159,16 +159,48 @@ def eligible(repo: str, pr: Row) -> bool:
     )
 
 
+def approval_body(head: str) -> str:
+    return (
+        f"Codex completed review of {head} with no unresolved findings. "
+        "Automated approval. Any required human sign-off and merge checks still apply."
+    )
+
+
+def obsolete(reviews: list[Row], head: str, clean: bool) -> list[int]:
+    return [
+        row["id"]
+        for row in reviews
+        if row["state"] == "APPROVED"
+        and (row.get("user") or {}).get("id") == 41898282
+        and row.get("body") == approval_body(row["commit_id"])
+        and (row["commit_id"] != head or not clean)
+    ]
+
+
 def approve(repo: str, number: int) -> None:
     pr = snapshot(repo, number)
-    if not eligible(repo, pr):
+    if pr["state"] != "OPEN":
         return
     head = pr["headRefOid"]
     reviews, comments = review_data(repo, number)
-    if codex_review(comments, head) is not True or review_blocked(reviews, head):
+    clean = codex_review(comments, head) is True
+    withdraw = obsolete(reviews, head, clean)
+    # A new finding can open a thread that blocks approvals but still requires withdrawal.
+    if not withdraw and (not clean or not eligible(repo, pr) or review_blocked(reviews, head)):
         return
     url = f"repos/{repo}/pulls/{number}"
     if review_data(repo, number) != (reviews, comments) or snapshot(repo, number) != pr:
+        return
+    if withdraw:
+        for review_id in withdraw:
+            gh(
+                "api",
+                "--method",
+                "PUT",
+                f"{url}/reviews/{review_id}/dismissals",
+                "-f",
+                "message=The clean Codex review no longer covers the current commit.",
+            )
         return
     gh(
         "api",
@@ -180,8 +212,7 @@ def approve(repo: str, number: int) -> None:
         "-f",
         f"commit_id={head}",
         "-f",
-        f"body=Codex completed review of {head} with no unresolved findings. "
-        "Automated approval. Any required human sign-off and merge checks still apply.",
+        f"body={approval_body(head)}",
     )
     print(f"Approved #{number} at {head}")
 
@@ -199,8 +230,7 @@ def main() -> None:
     )
     for page in pages:
         for pr in page:
-            if not pr["draft"]:
-                approve(repo, pr["number"])
+            approve(repo, pr["number"])
 
 
 if __name__ == "__main__":

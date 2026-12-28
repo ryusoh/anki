@@ -25,7 +25,7 @@ def snapshot(**changes):
         headRefOid=HEAD,
         headRepository={"nameWithOwner": REPO},
         author={"login": "ryusoh"},
-        reviewDecision="REVIEW_REQUIRED",
+        reviewDecision="APPROVED",
         labels=connection(),
         reviewRequests={"totalCount": 0},
         reviewThreads=connection({"isResolved": True}),
@@ -99,12 +99,14 @@ def test_unverified_summary(monkeypatch, comments):
         dict(labels=connection(more=True)),
         dict(reviewRequests={"totalCount": 1}),
         dict(reviewDecision="CHANGES_REQUESTED"),
+        dict(reviewDecision="REVIEW_REQUIRED"),
         dict(reviewThreads=connection(more=True)),
         dict(reviewThreads=connection({"isResolved": False})),
     ],
 )
 def test_ineligible(monkeypatch, change):
-    run(monkeypatch, snapshot(**change))
+    pr = snapshot(**change)
+    run(monkeypatch, pr, *([] if change.get("state") == "CLOSED" else [[[]], [[summary()]]]))
 
 
 @pytest.mark.parametrize(
@@ -131,9 +133,9 @@ def test_races_and_partial_metadata(monkeypatch):
 
 def test_schedule_visits_ready_prs_across_pages(monkeypatch):
     pages = [[dict(draft=True, number=1)], [dict(draft=False, number=2)]]
-    calls = run(monkeypatch, pages, snapshot(state="CLOSED"), number="")
+    calls = run(monkeypatch, pages, snapshot(state="CLOSED"), snapshot(state="CLOSED"), number="")
     assert "base=main" in calls[0][-1] and "--paginate" in calls[0]
-    assert "number=2" in calls[1]
+    assert "number=2" in calls[2]
 
 
 def test_workflow_uses_trusted_checkout():
@@ -165,3 +167,41 @@ def test_code_only_security_placeholder():
         dict(has_unresolved_findings=True),
     ):
         assert approval.codex_review([summary(security=inactive | update)], HEAD) is False
+
+
+def test_reconcile_security_finding_without_dismissing_other_reviews(monkeypatch):
+    pr = snapshot(reviewThreads=connection({"isResolved": False}))["data"]["repository"][
+        "pullRequest"
+    ]
+    own = dict(
+        id=17,
+        state="APPROVED",
+        user={"id": 41898282},
+        commit_id=HEAD,
+        body=approval.approval_body(HEAD),
+    )
+    reviews = [own, dict(own, id=18, user={"id": 42}), dict(own, id=19, body="Other workflow")]
+    finding = summary(
+        security=dict(commit_sha=HEAD, status="completed", has_unresolved_findings=True)
+    )
+    evidence = (reviews, [finding])
+    api = Mock()
+    monkeypatch.setattr(approval, "gh", api)
+    monkeypatch.setattr(approval, "snapshot", Mock(return_value=pr))
+    monkeypatch.setattr(approval, "review_data", Mock(return_value=evidence))
+    approval.approve(REPO, 8)
+    api.assert_called_once()
+    assert api.call_args.args[:4] == (
+        "api",
+        "--method",
+        "PUT",
+        f"repos/{REPO}/pulls/8/reviews/17/dismissals",
+    )
+    assert approval.obsolete(reviews, HEAD, True) == []
+    assert approval.obsolete(reviews, "new", True) == [17]
+    api.reset_mock()
+    monkeypatch.setattr(
+        approval, "review_data", Mock(side_effect=[evidence, (reviews, [summary()])])
+    )
+    approval.approve(REPO, 8)
+    api.assert_not_called()

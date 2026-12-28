@@ -452,6 +452,11 @@ does not mutate.
 
 ## Automated Codex approval
 
+When GitHub requires a review, the bot waits for that requirement to be met.
+The job withdraws its own approval if the head changes or the verified
+summary becomes missing, incomplete or blocking. It leaves human reviews
+and approvals from other workflows untouched.
+
 `.github/workflows/codex-approval.yml` runs `tools/codex_approval.py` from the
 default branch on Codex PR comments, on a ten-minute schedule and on manual
 dispatch. GitHub Actions must be allowed to approve pull requests.
