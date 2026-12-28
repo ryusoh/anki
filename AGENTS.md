@@ -26,8 +26,8 @@ Anki's Qt WebView; there is no frontend build step (ES modules via import map).
   `git log --oneline -3` once (user commit) and continue from `HEAD`.
 - **Commit/push only when asked** (or when running `/ship`,
   `/implement-action-items`, `/gh-action-rescue`). Branch off `main` for PRs.
-- For substantive PRs publish [PR artifacts](docs/lint-and-quality.md#pr-artifacts)
-  from approved evidence only. Keep private collection and R2 data local.
+- Check automatic [PR artifacts](docs/lint-and-quality.md#pr-artifacts)
+  against the current PR head. Keep private collection and R2 data local.
 - **Disjoint edits:** Stage only your files (`git add <file>`). Never run
   `make precommit-fix` with `YOLO=1` or `MSG=` in a shared checkout (`git add -A`
   sweeps unrelated edits). Wider resets (`git reset --hard`, `git clean`,
