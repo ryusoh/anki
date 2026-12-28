@@ -395,3 +395,15 @@ still just `make install-dev`.
 `npm ci` + `pip install -r requirements-dev.txt`, then the full gate. `SKIP=1`
 drops the interactive fetch/R2 prompts and disables auto-fixing — CI verifies, it
 does not mutate.
+
+## Automated Codex approval
+
+`.github/workflows/codex-approval.yml` runs `tools/codex_approval.py` from the
+default branch on Codex PR comments, on a ten-minute schedule and on manual
+dispatch. GitHub Actions must be allowed to approve pull requests.
+
+The job approves the exact commit in a completed, clean Codex summary on
+same-repository PRs targeting the default branch, including protected paths.
+It skips drafts, holds, outstanding review requests, unresolved threads and
+requests for changes. A dismissed bot approval stays dismissed on that commit.
+The job never merges a PR. Human sign-off and required checks still apply.
