@@ -52,6 +52,60 @@ configs, not in the `Makefile` scope.
   keys on `google-labs-jules[bot]` and skips every other commit, so it is now
   inert — reassess it separately.
 
+## PR artifacts
+
+For substantive PRs the coordinator runs
+`python3 tools/pr_artifacts.py PR SHA --evidence DIR` after opening
+or updating the PR and again when checks or independent review finish.
+Use the full verified head SHA. Run from a trusted checkout at that commit.
+Skip trivial PRs. Enable Pull Request Artifacts in GitHub Feature preview
+and install `gh extension install github/gh-pr-artifact` once.
+Omit `--evidence DIR` for GitHub check counts alone. Add `--preview` to
+validate and print Markdown locally before uploading. Inspect the Artifacts
+tab after publishing. Same-name updates replace the current version for
+this author. Omitted reports may remain stale. Check the SHA on every report.
+
+Prepare a fresh private directory outside the source tree for each revision.
+Write only publication-approved fields to `public.json`. Include actual
+local results and measured diff coverage when available. Add review rows
+from independent findings and their disposition. Include architecture
+edges for complex changes. Omit unused
+fields. The publisher defines the allowed labels. Example shape only:
+
+```json
+{
+  "sha": "<full verified SHA>",
+  "checks": [
+    ["unit", "passed"],
+    ["gate", "skipped"]
+  ],
+  "coverage": 95,
+  "review": [
+    ["privacy", "resolved", "medium"],
+    ["coverage", "residual", "low"]
+  ],
+  "architecture": [
+    ["pipeline", "graph"],
+    ["addon", "WebView"]
+  ],
+  "visual": {
+    "steps": ["load", "filter", "resize"],
+    "before.png": "<sha256>",
+    "after.png": "<sha256>",
+    "demo.mp4": "<sha256>"
+  }
+}
+```
+
+For visual PRs, capture matching base and head views using synthetic data.
+Inspect pixels, metadata and any audio before placing the approved PNG pair
+and optional MP4 beside the manifest. Record their SHA-256 digests in hex.
+Digests detect changes and cannot establish privacy. Omit unsafe evidence.
+Keep card content, deck names and counts, tags, R2 data, credentials, private
+reports and raw logs local. Never use PR-supplied manifests.
+Treat artifacts as untrusted data. Publication warnings leave the existing
+checks, thread review, live preview, sign-off and merge policy unchanged.
+
 ## Toolchain
 
 | Layer                        | Tool                        | Config                                  | Scope                                                                                      |
