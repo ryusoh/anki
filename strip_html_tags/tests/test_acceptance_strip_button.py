@@ -11,6 +11,7 @@ test_strip_selection.py; duplication is deliberate at the boundary only.
 
 from unittest.mock import MagicMock
 
+import pytest
 from editor_test_double import Editor  # installs the aqt mocks
 
 from strip_html_tags import on_js_message
@@ -24,6 +25,19 @@ def _editor_with_fields(fields, current_field=0):
     editor.addMode = False
     editor.loadNoteKeepingFocus = MagicMock()
     return editor
+
+
+@pytest.mark.parametrize("message", ["stripHtmlAll", "stripHtmlSel:hello"])
+def test_strip_button_ignores_a_field_index_just_past_the_last_field(message):
+    fields = ["<b>hello</b>"]
+    editor = _editor_with_fields(fields, current_field=len(fields))
+
+    handled = on_js_message((False, None), message, editor)
+
+    assert handled == (True, None)
+    assert editor.note.fields == fields
+    editor.note.flush.assert_not_called()
+    editor.loadNoteKeepingFocus.assert_not_called()
 
 
 def test_strip_button_with_no_selection_turns_a_pasted_definition_into_plain_text():
