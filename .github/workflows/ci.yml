@@ -69,3 +69,23 @@ jobs:
       # with no interactive fetch/R2 prompts and no auto-fixing.
       - name: Run pre-commit checks
         run: make precommit SKIP=1
+        env:
+          COVERAGE_SUMMARY_DIR: coverage/js
+
+      - name: Measure optional PR evidence
+        id: evidence
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        run: |
+          set -e
+          python3 -m coverage json -o coverage/py.json
+          metrics=$(python3 tools/artifact_metrics.py)
+          echo "metrics=$metrics" >> "$GITHUB_OUTPUT"
+          echo "$metrics" > "$RUNNER_TEMP/pr-metrics.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.evidence.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: pr-metrics-v1-${{ github.event.number }}-${{ github.event.pull_request.base.sha }}-${{ github.run_attempt }}-${{ steps.evidence.outputs.metrics }}
+          path: ${{ runner.temp }}/pr-metrics.txt
+          retention-days: 30

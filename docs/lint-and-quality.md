@@ -54,9 +54,26 @@ configs, not in the `Makefile` scope.
 
 ## PR artifacts
 
-For substantive PRs the coordinator runs
-`python3 tools/pr_artifacts.py PR SHA --evidence DIR` after opening
-or updating the PR and again when checks or independent review finish.
+GitHub Actions publishes commit-pinned verification, component diagrams
+and review summaries for open same-repository PRs. CI and review events
+trigger reconciliation. A twice-hourly retry covers missed events. A push
+to main captures a final snapshot for the PR merged by that commit. Only
+changed reports are uploaded. Compare both SHAs with the live PR. The
+writer runs trusted main code and never executes a PR checkout or downloads
+a workflow archive. It reads aggregate JS and Python line coverage from
+bounded numeric fields in the successful CI run's artifact name. Coverage
+may be pending or unavailable. Treat these numbers as untrusted evidence.
+
+For interface changes the HTML report compares three terminal theme colors
+from base and head using a synthetic card. Inspect the affected pages or
+WebViews separately. No screenshots or real collection data are collected
+automatically. Report availability has no bearing on merge eligibility.
+
+### Supplemental reports
+
+When additional evidence is useful, run
+`python3 tools/pr_artifacts.py PR SHA --evidence DIR` with a verified
+checkout. These reports use separate names from automatic reports.
 Use the full verified head SHA. Run from a trusted checkout at that commit.
 Skip trivial PRs. Enable Pull Request Artifacts in GitHub Feature preview
 and install `gh extension install github/gh-pr-artifact` once.

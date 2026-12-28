@@ -78,8 +78,8 @@ When the change ships as a PR (branch off `main` per AGENTS.md):
    Title is a Conventional Commit subject ≤ 72 chars (squash merges use it
    verbatim); the body carries what & why, verification commands with
    pasted results, and "no visual surface" or "visual — human review required (draft)".
-   Publish PR artifacts per `docs/lint-and-quality.md` on substantive PRs.
-   Refresh them after revisions, checks and independent review.
+   Check automatic PR artifacts against the head SHA after checks and review.
+   Use `docs/lint-and-quality.md` for optional supplemental evidence.
 2. Wait for green with `gh pr checks <N> --repo ryusoh/anki --watch`
    (exits non-zero on failure; background it for long suites). Never parse
    the checks table yourself — check names contain spaces (e.g.
