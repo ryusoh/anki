@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import time
 from concurrent.futures import Future
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -26,7 +27,7 @@ def app(monkeypatch, tmp_path):
     mw.pm.profile = {}
     mw.media_syncer.is_syncing.return_value = False
     mw.addonManager.getConfig.return_value = {"automatic": True}
-    monkeypatch.setattr(addon.aqt, "mw", mw)
+    monkeypatch.setattr(addon, "aqt", SimpleNamespace(mw=mw))
     monkeypatch.setattr(addon, "tooltip", Mock())
     monkeypatch.setattr(addon, "showText", Mock())
     monkeypatch.setattr(
@@ -66,7 +67,7 @@ def app(monkeypatch, tmp_path):
         )
         return operation
 
-    monkeypatch.setattr(addon.operations, "CollectionOp", collection_op)
+    monkeypatch.setattr(addon, "operations", SimpleNamespace(CollectionOp=collection_op))
 
     def drain():
         while queue:

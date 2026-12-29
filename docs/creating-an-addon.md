@@ -325,6 +325,12 @@ Factor the real logic into plain functions that take `col`/`card` so they can be
 unit-tested directly without touching `mw`. See
 `no_leech_suspend/tests/` and `hide_window_title/tests/` for full examples.
 
+When mocking dynamic attributes such as `aqt.mw`, patch the add-on's module
+binding with a fresh `types.SimpleNamespace` per test. For example, use
+`monkeypatch.setattr(addon, "aqt", SimpleNamespace(mw=mw))`. With pytest 9.2,
+teardown can delete an attribute created dynamically on the shared `MagicMock`,
+leaving the next test without that attribute.
+
 ## Making HTTP requests from an addon
 
 Don't hand-roll network calls — vendor the shared proxy-fallback helper so the
