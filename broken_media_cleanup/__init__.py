@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from concurrent.futures import Future
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -17,7 +17,7 @@ from aqt.utils import showText, tooltip, tr  # type: ignore
 
 from .cleanup import Scan, scan
 from .duplicates import DuplicatePlan
-from .missing_media import find_missing
+from .missing_media import ReferenceScan, find_references
 from .notes import clean_collection
 from .unused_media import Unused, find_unused
 
@@ -49,7 +49,7 @@ class Confirmation:
 
 @dataclass
 class Inventory:
-    missing: dict[int, set[str]]
+    refs: ReferenceScan = field(default_factory=ReferenceScan)
     unused: Unused | None = None
 
 
@@ -145,6 +145,7 @@ class Cleanup:
                 _enabled("remove_references", "remove_missing_references")
                 or (paired and _enabled("trash_unused_media"))
                 or (paired and _enabled("remove_references", "deduplicate_media"))
+                or (paired and _enabled("remove_references", "deduplicate_references"))
             )
         ):
             self.confirmed = Confirmation(synced, int(time.time()), paired)
@@ -218,20 +219,28 @@ class Cleanup:
             confirmed = self.confirmed
             self.confirmed = None
             if not confirmed or confirmed.col is not col:
-                apply(files, Inventory({}), 0)
+                apply(files, Inventory(), 0)
                 return
             synced_at = confirmed.synced_at
             missing_enabled = _enabled("remove_references", "remove_missing_references")
             unused_enabled = confirmed.paired and _enabled("trash_unused_media")
             deduplicate = confirmed.paired and _enabled("remove_references", "deduplicate_media")
-            if not missing_enabled and not unused_enabled and not deduplicate:
-                apply(files, Inventory({}), 0)
+            repeated = confirmed.paired and _enabled("remove_references", "deduplicate_references")
+            if not (missing_enabled or unused_enabled or deduplicate or repeated):
+                apply(files, Inventory(), 0)
                 return
 
             def discover() -> Inventory:
-                inventory = Inventory({})
-                if missing_enabled:
-                    inventory.missing = find_missing(col, folder, stop, synced_at=synced_at)
+                inventory = Inventory()
+                if missing_enabled or repeated:
+                    inventory.refs = find_references(
+                        col,
+                        folder,
+                        stop,
+                        synced_at=synced_at,
+                        check_missing=missing_enabled,
+                        check_repeated=repeated,
+                    )
                 if unused_enabled or deduplicate:
                     inventory.unused = find_unused(
                         col, folder, stop, synced_at=synced_at, deduplicate=deduplicate
@@ -247,7 +256,7 @@ class Cleanup:
                     failed(error)
                     return
                 if not _enabled("remove_references", "remove_missing_references"):
-                    inventory.missing.clear()
+                    inventory.refs.missing.clear()
                 if inventory.unused:
                     if not unused_enabled or not _enabled("trash_unused_media"):
                         inventory.unused.files.clear()
@@ -261,7 +270,8 @@ class Cleanup:
             unused = inventory.unused
             if (
                 not files.files
-                and not inventory.missing
+                and not inventory.refs.missing
+                and not inventory.refs.repeated
                 and not (unused and (unused.files or unused.duplicate_plan.redirects))
             ):
                 if unused:
@@ -273,12 +283,18 @@ class Cleanup:
             def commit(active: Any) -> Scan:
                 if active is not col or stop.is_set():
                     return Scan(folder, files.cutoff, changes=collection.OpChanges())
+                repeated = inventory.refs.repeated
+                if repeated is not None and not _enabled(
+                    "remove_references", "deduplicate_references"
+                ):
+                    repeated = None
                 result = clean_collection(
                     col,
                     files,
                     stop,
                     remove_refs=remove_refs,
-                    missing=inventory.missing,
+                    missing=inventory.refs.missing,
+                    repeated=repeated,
                     synced_at=synced_at,
                     unused=unused,
                 )
@@ -300,6 +316,8 @@ class Cleanup:
             summary += f"\n未使用メディア {len(result.unused)} 件をゴミ箱に移動しました。"
         if result.duplicates:
             summary += f"\n重複メディア {len(result.duplicates)} 件をゴミ箱に移動しました。"
+        if result.repeated:
+            summary += f"\nフィールド内で重複した参照 {result.repeated} 件を削除しました。"
         if result.missing:
             summary += f"\n見つからないファイル {len(result.missing)} 件の参照を整理しました。"
         if result.notes:

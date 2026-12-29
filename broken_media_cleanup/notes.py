@@ -1,4 +1,4 @@
-"""Batch Anki note edits for trashed and missing media in one cleanup."""
+"""Batch media reference edits into one undoable Anki note update."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from anki import errors  # type: ignore
 from .cleanup import Scan, move_to_trash
 from .duplicates import DuplicatePlan
 from .missing_media import absent
-from .references import redirect_references, remove_references
+from .references import redirect_references, remove_duplicate_references, remove_references
 from .unused_media import Unused
 
 # Encoded filenames can differ from every literal spelling on disk.
@@ -47,6 +47,7 @@ def clean_collection(
     *,
     remove_refs: bool = True,
     missing: dict[int, set[str]] | None = None,
+    repeated: set[int] | None = None,
     synced_at: int = 0,
     unused: Unused | None = None,
 ) -> Scan:
@@ -63,15 +64,17 @@ def clean_collection(
     ):
         copies = unused.duplicate_plan
     planned = []
+    repeat_ids = repeated or set()
     if remove_refs:
-        for nid in sorted(_candidate_ids(col, files, stop) | missing.keys() | copies.notes.keys()):
+        synced_ids = missing.keys() | copies.notes.keys() | repeat_ids
+        for nid in sorted(_candidate_ids(col, files, stop) | synced_ids):
             if stop.is_set():
                 break
             try:
                 note = col.get_note(nid)
             except errors.NotFoundError:
                 # A note can be deleted between discovery and this collection operation.
-                if nid in missing or nid in copies.notes:
+                if nid in synced_ids:
                     continue
                 raise
             candidates = missing[nid] if nid in missing and note.mod < synced_at else set()
@@ -82,7 +85,7 @@ def clean_collection(
             }
             names = damaged | lost
             fields = [remove_references(field, names) for field in note.fields]
-            if fields != note.fields or nid in copies.notes:
+            if fields != note.fields or nid in copies.notes or nid in repeat_ids:
                 planned.append((nid, note, fields, lost))
 
     result = move_to_trash(files, col.media.trash_files, stop)
@@ -102,6 +105,7 @@ def clean_collection(
     changed = []
     removed = set()
     saved = {}
+    repeats = 0
     redirected: Counter[str] = Counter()
     for nid, note, fields, lost in planned:
         still_missing = {name for name in lost if absent(files.folder, name)}
@@ -114,6 +118,11 @@ def clean_collection(
                     fields[idx], counts = redirect_references(text, targets)
                     redirected.update(counts)
                 saved[nid] = fields
+        # Redirecting two filenames to one can create repeats in the same update.
+        if repeated is not None and (nid in repeat_ids or nid in saved) and note.mod < synced_at:
+            for idx, text in enumerate(fields):
+                fields[idx], count = remove_duplicate_references(text, files.folder)
+                repeats += count
         if fields != note.fields:
             note.fields[:] = fields
             removed.update(still_missing)
@@ -121,6 +130,7 @@ def clean_collection(
     if changed and not stop.is_set():
         result.changes = col.update_notes(changed)
         result.notes = len(changed)
+        result.repeated = repeats
         result.missing = removed
         if redirects:
             expected: Counter[str] = Counter()

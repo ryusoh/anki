@@ -94,3 +94,72 @@ def test_redirect_handles_unicode_normalization_entities_and_ambiguous_markup():
     result, counts = redirect_references(field, {"a & b.mp3": "新.mp3", "が.png": "keep.png"})
     assert result == '[sound:新.mp3]<img src="keep.png"><img src="が.png" src="a.png">'
     assert counts == {"a & b.mp3": 1, "が.png": 1}
+
+
+def test_keep_first_local_reference_and_preserve_intervening_html(tmp_path):
+    from broken_media_cleanup.references import remove_duplicate_references
+
+    for name in ("a & b.mp3", "が 1.png"):
+        (tmp_path / name).write_bytes(b"media")
+    first = """<div>[sound:a &amp; b.mp3]<IMG alt='a > b' SRC="か\u3099%201.png"></div>"""
+    repeated = '<div>語&nbsp;[sound:a & b.mp3]<br><img src="が 1.png">[sound:a &amp; b.mp3]</div>'
+    expected = first + "<div>語&nbsp;<br></div>"
+    assert remove_duplicate_references(first + repeated, tmp_path) == (expected, 3)
+    assert remove_duplicate_references(expected, tmp_path) == (expected, 0)
+
+
+def test_simple_players_share_a_filename_with_sound_tags(tmp_path):
+    from broken_media_cleanup.references import remove_duplicate_references
+
+    for name in ("clip.mp4", "voice.ogg", "object.mov"):
+        (tmp_path / name).touch()
+    first = (
+        '[sound:clip.mp4]<audio controls src="voice.ogg"></audio>'
+        '<object data="object.mov"></object>'
+    )
+    repeat = (
+        '<video controls src="clip.mp4"> </video>[sound:voice.ogg]'
+        '<object data="object.mov"></object>'
+    )
+    assert remove_duplicate_references(first + repeat, tmp_path) == (first, 3)
+
+
+def test_ambiguous_references_and_non_media_content_stay_intact(tmp_path):
+    from broken_media_cleanup.references import remove_duplicate_references
+
+    (tmp_path / "a.png").touch()
+    (tmp_path / "a.mp4").touch()
+    (tmp_path / "_static.png").touch()
+    (tmp_path / "link.png").symlink_to(tmp_path / "a.png")
+    hidden = (
+        '<!-- <img src=a.png> --><script>"[sound:a.mp4]"</script>'
+        '<xmp><img src=a.png></xmp><img hidden src=a.png>'
+        '<template><img src=a.png></template><b title="[sound:a.mp4]"></b>'
+        '<picture><source srcset=b.png><img src=a.png></picture>'
+    )
+    first = '<img src=a.png>[sound:a.mp4]'
+    protected = (
+        '<img src=a.png srcset="big.png 2x"><img src=a.png src=b.png>'
+        '<video poster=a.png src=a.mp4></video><video src=a.mp4>fallback</video>'
+        '<audio><source src=a.mp4></audio><img src=https://site/a.png>'
+        '<img src="../a.png"><img src="_static.png"><img src=link.png>'
+        '[sound:missing.mp3]<img src=a.png?v=1><img src="data:image/png;base64,AA">'
+    )
+    field = hidden + first + protected * 2
+    assert remove_duplicate_references(field, tmp_path) == (field, 0)
+    clozes = '{{c1::<img src=a.png>}} {{c2::<img src=a.png>}}'
+    assert remove_duplicate_references(clozes, tmp_path) == (clozes, 0)
+
+
+@pytest.mark.parametrize(
+    "attribute", ["hidden", 'style="display: none"', 'style="color: red; visibility: hidden;"']
+)
+def test_hidden_ancestors_neither_count_nor_lose_references(tmp_path, attribute):
+    from broken_media_cleanup.references import remove_duplicate_references
+
+    (tmp_path / "a.png").touch()
+    (tmp_path / "a.mp3").touch()
+    visible = '<img src="a.png">[sound:a.mp3]'
+    hidden = f'<div {attribute}><div>{visible}</div>{visible}</div>'
+    prefix = hidden + '<input hidden>' + visible + hidden
+    assert remove_duplicate_references(prefix + visible, tmp_path) == (prefix, 2)
