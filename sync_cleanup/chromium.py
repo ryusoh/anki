@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Callable
 
 import aqt  # type: ignore
 
@@ -35,13 +35,14 @@ class ChromiumCleanup:
         self._target: Any = None
         self._tools: Any = None
 
-    def collect(self, mw: Any) -> None:
+    def collect(self, mw: Any, finished: Callable[[], None] | None = None) -> bool:
+        """Return whether a helper will notify the caller when it finishes."""
         if self._tools is not None or mw.state not in ("review", "overview", "deckBrowser"):
-            return
+            return False
         try:
             page = mw.web.page()
             if not mw.web.isVisible() or page.isLoading() or page.devToolsPage() is not None:
-                return
+                return False
 
             qt = aqt.qt
             script = qt.QWebEngineScript()
@@ -55,13 +56,17 @@ class ChromiumCleanup:
             def finish() -> None:
                 if self._tools is tools:
                     self.cancel()
+                    if finished is not None:
+                        finished()
 
             tools.windowCloseRequested.connect(finish)
             qt.QTimer.singleShot(3000, finish)
             page.setDevToolsPage(tools)
+            return True
         except Exception:
             self.cancel()
             logger.debug("Chromium garbage collection unavailable", exc_info=True)
+            return False
 
     def cancel(self) -> None:
         page, tools = self._target, self._tools

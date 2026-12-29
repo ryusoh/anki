@@ -62,10 +62,11 @@ def test_skips_automatic_open_and_close_syncs_but_runs_for_the_next_manual_sync(
     mw.progress.single_shot.call_args.args[1]()
     mw.garbage_collect_now.assert_called_once_with()
 
+    mw.progress.single_shot.reset_mock()
     hooks.profile_will_close[0]()
     hooks.sync_will_start[0]()
     hooks.sync_did_finish[0]()
-    mw.progress.single_shot.assert_called_once()
+    mw.progress.single_shot.assert_not_called()
 
 
 @pytest.mark.parametrize("interrupt", ["profile_switch", "unloaded", "another_sync"])
