@@ -21,7 +21,7 @@ def toolbar(tmp_path, monkeypatch):
         sync_did_finish=[],
     )
     monkeypatch.setattr(aqt, "gui_hooks", hooks)
-    monkeypatch.setattr(aqt, "mw", None)
+    monkeypatch.setattr(aqt, "mw", None, raising=False)
     importlib.reload(sync_addon_reload)
     mw = Mock()
     mw.addonManager.addonsFolder.return_value = str(tmp_path)
