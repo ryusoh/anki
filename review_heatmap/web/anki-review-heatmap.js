@@ -2222,6 +2222,31 @@ document.head.appendChild(__vite_style__);
           });
         });
       }
+      const assign = (cell, value) => {
+        if (updateMode === this.RESET_SINGLE_ON_UPDATE || isNaN(cell.v)) {
+          cell.v = value;
+        } else {
+          cell.v += value;
+        }
+      };
+      // Calendar navigation can request just the newly inserted months.
+      // The cells already carry local day boundaries, including DST changes.
+      if (this.options.subDomain === "day") {
+        const visibleDays = new Map();
+        this._domains.forEach((key, cells) => {
+          if (+key >= +startDate && +key < +endDate) {
+            for (const cell of cells) visibleDays.set(cell.t, cell);
+          }
+        });
+        for (const key of Object.keys(data)) {
+          const time = Number(key) * 1000;
+          const day =
+            visibleDays.get(time) ??
+            visibleDays.get(this._domainType.day.extractUnit(new Date(time)));
+          if (day) assign(day, data[key]);
+        }
+        return;
+      }
       const temp = {};
       const extractTime = function (d2) {
         return d2.t;
@@ -2249,15 +2274,7 @@ document.head.appendChild(__vite_style__);
         const index = temp[domainUnit].indexOf(
           this._domainType[this.options.subDomain].extractUnit(date),
         );
-        if (updateMode === this.RESET_SINGLE_ON_UPDATE) {
-          subDomainsData[index].v = data[d];
-        } else {
-          if (!isNaN(subDomainsData[index].v)) {
-            subDomainsData[index].v += data[d];
-          } else {
-            subDomainsData[index].v = data[d];
-          }
-        }
+        assign(subDomainsData[index], data[d]);
       }
     },
     parseURI: function (str, startDate, endDate) {
