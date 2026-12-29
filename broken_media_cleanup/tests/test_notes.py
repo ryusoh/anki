@@ -211,3 +211,24 @@ def test_repeated_media_only_edits_the_affected_field_and_never_trashes_the_file
     assert [note.fields for note in saved] == [[sound, sound + "text"]]
     col.media.trash_files.assert_not_called()
     assert (folder / "voice.mp3").read_bytes() == b"recording"
+
+
+def test_prune_lines_in_same_save_only_for_confirmed_removals(collection):
+    col, folder, db = collection
+    (folder / "bad.jpg").touch()
+    (folder / "arrived.mp3").write_bytes(b"restored")
+    (folder / "keep.mp3").write_bytes(b"voice")
+    front = "front<br><br><span></span>"
+    sound = "[sound:keep.mp3]"
+    back = (
+        f'{sound}<br><i><img src=bad.jpg></i><br>[sound:lost.mp3]<br>'
+        f'<b>{sound}</b><br><span>[sound:arrived.mp3]</span>'
+    )
+    db.execute("insert into notes values(1, ?)", (front + "\x1f" + back,))
+    result = run(col, folder, missing={1: {"lost.mp3", "arrived.mp3"}}, repeated={1})
+    assert result.notes == 1 and result.repeated == 1 and result.missing == {"lost.mp3"}
+    col.update_notes.assert_called_once()
+    assert col.update_notes.call_args.args[0][0].fields == [
+        front,
+        sound + "<br><span>[sound:arrived.mp3]</span>",
+    ]

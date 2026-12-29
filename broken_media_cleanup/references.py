@@ -13,6 +13,7 @@ from unicodedata import normalize
 from urllib.parse import quote, unquote
 
 from .cleanup import is_media_name
+from .empty_markup import GAP, VOID_TAGS, prune_empty_markup
 
 _MEDIA = re.compile(r"\[sound:|<(?:img|source|audio|video|object)\b", re.IGNORECASE)
 _SOUND = re.compile(r"\[sound:([^\[\]<>]+)\]", re.IGNORECASE)
@@ -24,7 +25,6 @@ _SOURCES = {
     "video": {"src", "poster"},
     "object": {"data"},
 }
-_VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 _HIDDEN_STYLE = re.compile(
     r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\s*"
     r"(?:!\s*important\s*)?(?:;|$)",
@@ -41,17 +41,21 @@ class _MediaParser(HTMLParser, ABC):
         self.lines = [0] + [m.end() for m in re.finditer("\n", field)]
         self.edits: list[tuple[int, int, str]] = []
 
-    def render(self) -> str:
+    def render(self, *, removing: bool = False) -> str:
         self.feed(self.field)
         self.close()
         if not self.edits:
             return self.field
         pieces: list[str] = []
         cursor = 0
+        mark = removing and GAP not in self.field
         for start, end, value in self.edits:
+            if mark and self.field[start] in "[<":
+                value = GAP
             pieces.extend((self.field[cursor:start], value))
             cursor = end
-        return "".join(pieces) + self.field[cursor:]
+        text = "".join(pieces) + self.field[cursor:]
+        return prune_empty_markup(text) if mark and GAP in text else text
 
     def _offset(self) -> int:
         line, column = self.getpos()
@@ -120,7 +124,9 @@ class _References(_MediaParser):
         if tag in ("img", "source") and "srcset" not in keys:
             self.edits.append((start, end, ""))
             return
-        if "src" in targets and not (_SOURCES[tag] - targets.keys()).intersection(keys):
+        if tag in ("audio", "video", "object") and not (
+            _SOURCES[tag] - targets.keys()
+        ).intersection(keys):
             close = re.compile(rf"\s*</{tag}\s*>", re.IGNORECASE).match(self.field, end)
             if close:
                 self.edits.append((start, close.end(), ""))
@@ -136,7 +142,7 @@ class _References(_MediaParser):
 def remove_references(field: str, names: set[str]) -> str:
     if not names or not _MEDIA.search(field):
         return field
-    return _References(field, {normalize("NFC", name) for name in names}).render()
+    return _References(field, {normalize("NFC", name) for name in names}).render(removing=True)
 
 
 def redirect_references(field: str, redirects: dict[str, str]) -> tuple[str, Counter[str]]:
@@ -194,7 +200,7 @@ class _Repeated(_MediaParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
         if self.hidden or "hidden" in values or _HIDDEN_STYLE.search(values.get("style") or ""):
-            if tag not in _VOID:
+            if tag not in VOID_TAGS:
                 self.hidden.append(tag)
             return
         if tag not in ("img", "audio", "video", "object"):
@@ -220,4 +226,4 @@ def remove_duplicate_references(field: str, folder: Path) -> tuple[str, int]:
     if not first or not _MEDIA.search(field, first.end()) or re.search(r"{{c\d+::", field, re.I):
         return field, 0
     parser = _Repeated(field, folder)
-    return parser.render(), len(parser.edits)
+    return parser.render(removing=True), len(parser.edits)

@@ -40,6 +40,13 @@ attribute or inline `display: none` or `visibility: hidden` styles do not
 count toward the first occurrence. To keep intentional repeats, turn
 this setting off and use **Edit → Undo** immediately after cleanup.
 
+When the add-on removes a broken, missing, or repeated media reference, it
+also removes the line or formatting wrapper that the deletion emptied.
+For example, `A<br>[sound:gone.mp3]<br>B` becomes `A<br>B`. If a removed
+block separated two pieces of text, a line break keeps them apart. Existing blank
+lines and empty tags stay in place. Filename changes alone leave the layout
+untouched. **Edit → Undo** restores the references and layout together.
+
 To list every referenced-but-missing file (read-only, run from repo root):
 
 ```bash
