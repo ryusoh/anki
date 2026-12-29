@@ -1368,14 +1368,20 @@ document.head.appendChild(__vite_style__);
           );
         });
       }
-      rect
-        .transition()
-        .duration(options.animationDuration)
-        .select("rect")
+      // The first fill has no previous values to interpolate.
+      function cells(tag) {
+        const nodes = rect.select(tag);
+        return parent._completed
+          ? nodes.transition().duration(options.animationDuration)
+          : nodes;
+      }
+      const now = new Date();
+      cells("rect")
         .attr("class", function (d) {
           const htmlClass = parent.getHighlightClassName(d.t).trim().split(" ");
-          const pastDate = parent.dateIsLessThan(d.t, new Date());
-          const sameDate = parent.dateIsEqual(d.t, new Date());
+          const date = new Date(d.t);
+          const pastDate = parent.dateIsLessThan(date, now);
+          const sameDate = parent.dateIsEqual(date, now);
           if (
             parent.legendScale === null ||
             (d.v === null &&
@@ -1405,28 +1411,21 @@ document.head.appendChild(__vite_style__);
           return htmlClass.join(" ");
         })
         .call(addStyle);
-      rect
-        .transition()
-        .duration(options.animationDuration)
-        .select("title")
-        .text(function (d) {
+      if (!options.tooltip) {
+        cells("title").text(function (d) {
           return parent.getSubDomainTitle(d);
         });
-      function formatSubDomainText(element) {
+      }
+      if (options.subDomainTextFormat !== null) {
+        const labels = cells("text").attr("class", function (d) {
+          return "subdomain-text" + parent.getHighlightClassName(d.t);
+        });
         if (typeof options.subDomainTextFormat === "function") {
-          element.text(function (d) {
+          labels.text(function (d) {
             return options.subDomainTextFormat(d.t, d.v);
           });
         }
       }
-      rect
-        .transition()
-        .duration(options.animationDuration)
-        .select("text")
-        .attr("class", function (d) {
-          return "subdomain-text" + parent.getHighlightClassName(d.t);
-        })
-        .call(formatSubDomainText);
     },
     formatStringWithObject: function (formatted, args) {
       for (const prop in args) {

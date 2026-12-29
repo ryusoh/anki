@@ -1,1 +1,1 @@
-from . import changeFunction, overview
+from . import changeFunction, navigation, overview, web_assets
