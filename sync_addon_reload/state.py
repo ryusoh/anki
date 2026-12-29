@@ -31,7 +31,7 @@ def _literal_factory(expr: ast.expr) -> Factory:
     return partial(literal, expr)
 
 
-def _plain_class(cls: type) -> None:
+def plain_class(cls: type) -> None:
     if type(cls) is not type or cls.__base__ is not object or len(cls.__bases__) != 1:
         raise RestartRequired
     namespace = vars(cls)
@@ -98,7 +98,7 @@ def _same_field(old: ast.stmt, new: ast.stmt) -> bool:
 
 def helper_factory(cls: type, init: ast.FunctionDef) -> Factory:
     """Build a plain helper from its declared data without calling add-on code."""
-    _plain_class(cls)
+    plain_class(cls)
     args = init.args
     if len(args.posonlyargs + args.args) != 1 or args.kwonlyargs or args.vararg or args.kwarg:
         raise RestartRequired
@@ -124,7 +124,7 @@ class Migration:
 
     @classmethod
     def plan(cls, owner: type, old: ast.FunctionDef, new: ast.FunctionDef) -> Migration:
-        _plain_class(owner)
+        plain_class(owner)
         if type.__subclasses__(owner):
             raise RestartRequired
         previous = iter(_statements(old))
