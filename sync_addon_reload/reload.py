@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import ast
 import logging
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import CodeType, FunctionType, ModuleType
+from types import ModuleType
 from typing import Any
+
+from .patch import PackagePatch, RestartRequired
 
 logger = logging.getLogger(__name__)
 
@@ -20,80 +21,11 @@ _CACHED_SCRIPTS = {
 }
 
 
-class RestartRequired(Exception):
-    """The edit cannot be applied to the running objects."""
-
-
 @dataclass
 class Result:
     updated: list[str] = field(default_factory=list)
     restart: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
-
-
-def _layout(source: bytes) -> tuple[ast.Module, dict[str, str]]:
-    """Separate ordinary function bodies from the code executed at import."""
-    tree = ast.parse(source)
-    bodies: dict[str, str] = {}
-
-    def collect(node: ast.stmt, prefix: str = "") -> None:
-        if isinstance(node, ast.FunctionDef) and not node.decorator_list:
-            name = prefix + node.name
-            if name in bodies:
-                raise RestartRequired
-            bodies[name] = ast.dump(node)
-            node.body = []
-
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef) and not node.decorator_list:
-            for method in node.body:
-                collect(method, node.name + ".")
-        else:
-            collect(node)
-    return tree, bodies
-
-
-def _definition(code: CodeType, name: str) -> CodeType:
-    matches = [c for c in code.co_consts if isinstance(c, CodeType) and c.co_name == name]
-    if len(matches) != 1:
-        raise RestartRequired
-    return matches[0]
-
-
-def _changes(module: ModuleType, old: bytes, new: bytes) -> dict[FunctionType, CodeType]:
-    code = compile(new, str(module.__file__), "exec", dont_inherit=True)
-    layout, before = _layout(old)
-    updated, after = _layout(new)
-    if ast.dump(layout) != ast.dump(updated):
-        raise RestartRequired
-
-    # Direct calls in the remaining tree may already have installed UI or cached results.
-    startup_calls = {
-        node.func.id
-        for node in ast.walk(updated)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-    }
-    changes = {}
-    for name, body in after.items():
-        if before[name] == body:
-            continue
-        if name in startup_calls:
-            raise RestartRequired
-        owner, _, member = name.rpartition(".")
-        namespace = vars(module)[owner] if owner else module
-        function = vars(namespace).get(member)
-        replacement = _definition(_definition(code, owner) if owner else code, member)
-        if (
-            not isinstance(function, FunctionType)
-            or function.__globals__ is not vars(module)
-            or function.__qualname__ != name
-            or function.__code__.co_name != member
-            or function.__code__.co_flags != replacement.co_flags
-            or function.__code__.co_freevars != replacement.co_freevars
-        ):
-            raise RestartRequired
-        changes[function] = replacement
-    return changes
 
 
 def _loaded(manager: Any) -> dict[str, dict[Path, ModuleType]]:
@@ -143,7 +75,7 @@ class ReloadSession:
         return result
 
     def _refresh(self, name: str, modules: dict[Path, ModuleType]) -> bool:
-        changes = {}
+        patch = PackagePatch(sys.modules[name])
         sources = {}
         script = None
         for path, module in modules.items():
@@ -160,14 +92,15 @@ class ReloadSession:
                         raise ValueError("Empty script")
                     script = (module, cache, source.decode("utf-8"))
                 else:
-                    changes.update(_changes(module, old, source))
+                    patch.prepare(module, old, source)
             sources[path] = source
 
-        # Validate every changed module in the package before changing any live callback.
-        for function, code in changes.items():
-            function.__code__ = code
+        changed = patch.apply(
+            {modules[p]: data for p, data in sources.items() if p.suffix == ".py"}
+        )
         if script:
             module, cache, text = script
             vars(module)[cache] = text
         self.sources.update(sources)
-        return bool(changes or script)
+        self.sources.update(patch.added_sources)
+        return changed or script is not None

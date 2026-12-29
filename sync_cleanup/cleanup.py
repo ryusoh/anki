@@ -21,10 +21,13 @@ class SyncCleanup:
         self._active = False
         self._requested = False
         self._pending = None
-        self._chromium.cancel()
+        # An object created before the Chromium update has no helper to cancel.
+        if hasattr(self, "_chromium"):
+            self._chromium.cancel()
 
     def sync_started(self) -> None:
-        self._chromium.cancel()
+        if hasattr(self, "_chromium"):
+            self._chromium.cancel()
         self._pending = None
         self._requested = self._active and not self._skip_startup
         self._skip_startup = False
@@ -43,6 +46,8 @@ class SyncCleanup:
             if self._pending is token and mw.col is not None:
                 self._pending = None
                 mw.garbage_collect_now()
+                if not hasattr(self, "_chromium"):
+                    self._chromium = ChromiumCleanup()
                 self._chromium.collect(mw)
 
         # sync_did_finish precedes Anki's reset. The one-shot waits for

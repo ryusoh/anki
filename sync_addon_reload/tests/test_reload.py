@@ -185,3 +185,299 @@ def test_reloader_does_not_patch_itself(manager, tmp_path, monkeypatch):
     session = ReloadSession(manager)
     path.write_text("def label(): return 'new'")
     assert session.reload_changed(manager).restart == ["sync_addon_reload"]
+
+
+def test_add_helper_to_live_callback_then_edit_it_again(manager, tmp_path):
+    source = "def label(): return 'old'\nbuttons = [label]\n"
+    addon = manager.install("demo_helper", source)
+    session = ReloadSession(manager)
+    button = addon.buttons[0]
+    path = tmp_path / "demo_helper/__init__.py"
+    updated = """\
+def label(): return decorate('sync')
+buttons = [label]
+
+def decorate(text: str, suffix='!', *, count=2) -> str:
+    return text + suffix * count
+"""
+    path.write_text(updated)
+    assert session.reload_changed(manager).updated == ["demo_helper"]
+    assert addon.buttons == [button]
+    assert button() == "sync!!"
+    helper = addon.decorate
+    assert helper.__annotations__ == {"text": str, "return": str}
+    path.write_text(updated.replace("text + suffix", "text.upper() + suffix"))
+    assert session.reload_changed(manager).updated == ["demo_helper"]
+    assert helper is addon.decorate
+    assert helper("click", "?", count=1) == "CLICK?"
+    assert button() == "SYNC!!"
+
+
+def test_change_add_and_remove_imports_in_a_live_callback(manager, tmp_path):
+    source = "from math import floor as round_value\ndef label(): return round_value(2.5)"
+    addon = manager.install("demo_import", source)
+    session = ReloadSession(manager)
+    callback = addon.label
+    path = tmp_path / "demo_import/__init__.py"
+    path.write_text(source.replace("floor", "ceil"))
+    assert session.reload_changed(manager).updated == ["demo_import"]
+    assert callback() == 3
+    path.write_text("import math as numbers\ndef label(): return numbers.sqrt(9)")
+    assert session.reload_changed(manager).updated == ["demo_import"]
+    assert not hasattr(addon, "round_value")
+    assert callback() == 3.0
+
+
+def test_failed_import_does_not_publish_any_edits_and_can_be_retried(manager, tmp_path):
+    addon = manager.install("demo_retry", "def label(): return 'old'")
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_retry/__init__.py"
+    updated = """\
+from math import nonexistent as convert
+def helper(): return convert(4)
+def label(): return helper()
+"""
+    path.write_text(updated)
+    assert session.reload_changed(manager).failed == ["demo_retry"]
+    assert addon.label() == "old"
+    assert not hasattr(addon, "helper") and not hasattr(addon, "convert")
+    path.write_text(updated.replace("nonexistent", "sqrt"))
+    assert session.reload_changed(manager).updated == ["demo_retry"]
+    assert addon.label() == 2
+
+
+def test_import_a_new_function_from_an_already_loaded_sibling(manager, tmp_path):
+    addon = manager.install(
+        "demo_relative", "from . import helper\ndef label(): return 'old'", **{"helper.py": ""}
+    )
+    session = ReloadSession(manager)
+    base = tmp_path / "demo_relative"
+    (base / "helper.py").write_text("def new(): return 'new'")
+    (base / "__init__.py").write_text(
+        "from . import helper\nfrom .helper import new as name\ndef label(): return name()"
+    )
+    assert session.reload_changed(manager).updated == ["demo_relative"]
+    assert addon.label() == "new"
+    assert addon.name is addon.helper.new
+
+
+def test_new_constants_and_changed_function_defaults_follow_literal_values(manager, tmp_path):
+    source = """\
+DAYS: int = 30
+def due(days=DAYS, *, cutoff=DAYS): return days, cutoff
+"""
+    addon = manager.install("demo_days", source)
+    session = ReloadSession(manager)
+    existing = addon.due
+    path = tmp_path / "demo_days/__init__.py"
+    path.write_text(
+        "UNIT = 'days'\n"
+        + source.replace("30", "60").replace("return days,", "return UNIT, days,")
+        + "def twice(days=DAYS): return 2 * days"
+    )
+    assert session.reload_changed(manager).updated == ["demo_days"]
+    assert addon.DAYS == 60
+    assert existing() == ("days", 60, 60)
+    assert existing(14, cutoff=3) == ("days", 14, 3)
+    assert addon.twice() == 120
+    path.write_text(path.read_text().replace("60", "90"))
+    assert session.reload_changed(manager).updated == ["demo_days"]
+    assert addon.twice() == 180
+    assert existing() == ("days", 90, 90)
+
+
+def test_rebinds_from_imports_in_unchanged_modules(manager, tmp_path):
+    addon = manager.install(
+        "demo_alias",
+        "from .view import limit as cap\ndef label(): return cap",
+        **{
+            "settings.py": "LIMIT = 7",
+            "view.py": "from .settings import LIMIT as limit",
+        },
+    )
+    session = ReloadSession(manager)
+    (tmp_path / "demo_alias/settings.py").write_text("LIMIT = 12")
+    assert session.reload_changed(manager).updated == ["demo_alias"]
+    assert addon.label() == addon.view.limit == addon.settings.LIMIT == 12
+
+
+def test_does_not_replace_literal_used_to_initialize_cached_state(manager, tmp_path):
+    source = "LIMIT = 7\ncache = [LIMIT]\ndef value(): return LIMIT"
+    addon = manager.install("demo_cache", source)
+    session = ReloadSession(manager)
+    (tmp_path / "demo_cache/__init__.py").write_text(source.replace("7", "12"))
+    assert session.reload_changed(manager).restart == ["demo_cache"]
+    assert addon.cache == [7] and addon.value() == 7
+
+
+def test_new_helper_module_is_tracked_on_following_clicks(manager, tmp_path):
+    addon = manager.install("demo_file", "def label(): return 'old'")
+    session = ReloadSession(manager)
+    base = tmp_path / "demo_file"
+    (base / "__init__.py").write_text("from . import helper\ndef label(): return helper.name()")
+    helper = base / "helper.py"
+    helper.write_text("from __future__ import annotations\ndef name() -> str: return 'one'")
+    assert session.reload_changed(manager).updated == ["demo_file"]
+    assert addon.label() == "one"
+    assert addon.helper.name.__annotations__ == {"return": "str"}
+    helper.write_text(helper.read_text().replace("one", "two"))
+    assert session.reload_changed(manager).updated == ["demo_file"]
+    assert addon.label() == "two"
+
+
+def test_does_not_execute_startup_code_in_a_new_import(manager, tmp_path):
+    addon = manager.install("demo_side_effect", "def label(): return 'old'")
+    session = ReloadSession(manager)
+    base = tmp_path / "demo_side_effect"
+    (base / "__init__.py").write_text(
+        "from .setup import label as setup_label\ndef label(): return setup_label()"
+    )
+    (base / "setup.py").write_text(
+        "from pathlib import Path\nPath(__file__).with_suffix('.ran').touch()\ndef label(): return 'new'"
+    )
+    assert session.reload_changed(manager).restart == ["demo_side_effect"]
+    assert not (base / "setup.ran").exists()
+    assert "demo_side_effect.setup" not in sys.modules
+    assert addon.label() == "old"
+
+
+def test_invalid_default_does_not_run_or_publish_helper(manager, tmp_path):
+    source = "events = []\ndef label(): return 'old'\n"
+    addon = manager.install("demo_default", source)
+    session = ReloadSession(manager)
+    (tmp_path / "demo_default/__init__.py").write_text(
+        source + "def helper(value=events.append(1)): return value"
+    )
+    assert session.reload_changed(manager).restart == ["demo_default"]
+    assert not hasattr(addon, "helper")
+    assert addon.events == []
+
+
+def test_changed_import_does_not_leave_a_stale_binding_or_replace_startup_state(manager, tmp_path):
+    source = "from math import floor as limit\ncached = limit(1.5)\ndef result(): return limit(2.5)"
+    addon = manager.install("demo_bound_import", source)
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_bound_import/__init__.py"
+    path.write_text(source.replace("floor", "ceil"))
+    assert session.reload_changed(manager).restart == ["demo_bound_import"]
+    assert addon.cached == 1 and addon.result() == 2
+
+
+def test_bad_sibling_import_does_not_leak_new_module_or_changed_constant(manager, tmp_path):
+    addon = manager.install("demo_atomic", "COUNT = 1\ndef label(): return COUNT")
+    session = ReloadSession(manager)
+    base = tmp_path / "demo_atomic"
+    (base / "__init__.py").write_text(
+        "from .helper import label_text\nCOUNT = 2\ndef label(): return label_text(COUNT)"
+    )
+    path = base / "helper.py"
+    path.write_text("from math import missing_value\ndef label_text(n): return str(n)")
+    assert session.reload_changed(manager).failed == ["demo_atomic"]
+    assert "demo_atomic.helper" not in sys.modules
+    assert not hasattr(addon, "helper")
+    assert addon.label() == 1
+    path.write_text("def label_text(n): return str(n)")
+    assert session.reload_changed(manager).updated == ["demo_atomic"]
+    assert addon.label() == "2"
+
+
+def test_imported_module_used_to_build_cache_does_not_stay_stale(manager, tmp_path):
+    addon = manager.install(
+        "demo_derived",
+        "from . import settings\ncache = settings.LIMIT + 1",
+        **{"settings.py": "LIMIT = 1"},
+    )
+    session = ReloadSession(manager)
+    (tmp_path / "demo_derived/settings.py").write_text("LIMIT = 4")
+    assert session.reload_changed(manager).restart == ["demo_derived"]
+    assert addon.cache == 2 and addon.settings.LIMIT == 1
+
+
+def test_new_annotated_constant_and_helper_can_share_a_new_import(manager, tmp_path):
+    addon = manager.install("demo_type", "def label(): return 'old'")
+    session = ReloadSession(manager)
+    (tmp_path / "demo_type/__init__.py").write_text(
+        "from builtins import int as Count\nLIMIT: Count = 5\n"
+        "def repeat(n: Count = LIMIT): return str(n)\ndef label(): return repeat()"
+    )
+    assert session.reload_changed(manager).updated == ["demo_type"]
+    assert addon.label() == "5"
+    assert addon.repeat.__annotations__ == {"n": int}
+    assert addon.__annotations__["LIMIT"] is int
+
+
+def test_module_constant_used_for_default_in_an_unchanged_file(manager, tmp_path):
+    addon = manager.install(
+        "demo_module_default",
+        "from . import settings\ndef value(limit=settings.LIMIT): return limit",
+        **{"settings.py": "LIMIT = 1"},
+    )
+    session = ReloadSession(manager)
+    callback = addon.value
+    (tmp_path / "demo_module_default/settings.py").write_text("LIMIT = 4")
+    assert session.reload_changed(manager).updated == ["demo_module_default"]
+    assert callback() == addon.settings.LIMIT == 4
+
+
+def test_wildcard_consumer_does_not_retain_a_stale_constant(manager, tmp_path):
+    addon = manager.install(
+        "demo_star",
+        "from .settings import *\ndef value(): return LIMIT",
+        **{"settings.py": "LIMIT = 1"},
+    )
+    session = ReloadSession(manager)
+    (tmp_path / "demo_star/settings.py").write_text("LIMIT = 4")
+    assert session.reload_changed(manager).restart == ["demo_star"]
+    assert addon.value() == addon.settings.LIMIT == 1
+
+
+def test_conflicting_helper_and_import_do_not_publish_either(manager, tmp_path):
+    addon = manager.install("demo_shadow", "def label(): return 'old'")
+    session = ReloadSession(manager)
+    (tmp_path / "demo_shadow/__init__.py").write_text(
+        "from math import sqrt as helper\ndef helper(): return 'new'\ndef label(): return helper()"
+    )
+    assert session.reload_changed(manager).restart == ["demo_shadow"]
+    assert addon.label() == "old"
+    assert not hasattr(addon, "helper")
+
+
+def test_dotted_imports_sharing_the_same_name_load_both_modules(manager, tmp_path):
+    source = "import demo_dotted.two\ndef label(): return demo_dotted.two.VALUE"
+    addon = manager.install("demo_dotted", source, **{"one.py": "VALUE = 1", "two.py": "VALUE = 2"})
+    session = ReloadSession(manager)
+    (tmp_path / "demo_dotted/__init__.py").write_text(
+        "import demo_dotted.one\n" + source + " + demo_dotted.one.VALUE"
+    )
+    assert session.reload_changed(manager).updated == ["demo_dotted"]
+    assert addon.label() == 3
+
+
+def test_constructor_change_keeps_existing_instances_on_the_previous_version(manager, tmp_path):
+    source = """\
+class SyncCleanup:
+    def __init__(self):
+        self.active = True
+
+    def profile_closed(self):
+        self.active = False
+
+cleanup = SyncCleanup()
+def close(): cleanup.profile_closed()
+"""
+    addon = manager.install("demo_cleanup", source)
+    session = ReloadSession(manager)
+    existing = addon.cleanup
+    path = tmp_path / "demo_cleanup/__init__.py"
+    path.write_text(
+        source.replace(
+            "self.active = True", "self.active = True\n        self._chromium = []"
+        ).replace("self.active = False", "self.active = False\n        self._chromium.clear()")
+        + "def helper(): return 'new'"
+    )
+    result = session.reload_changed(manager)
+    addon.close()
+    assert existing is addon.cleanup and not existing.active
+    assert result.restart == ["demo_cleanup"]
+    assert not result.updated and not hasattr(addon, "helper")
+    assert not hasattr(addon.SyncCleanup(), "_chromium")

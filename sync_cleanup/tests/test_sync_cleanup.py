@@ -341,3 +341,28 @@ def test_chromium_setup_failure_still_disposes_temporary_page(chromium):
     mw.progress.single_shot.call_args.args[1]()
     qt.QWebEnginePage.return_value.deleteLater.assert_called_once_with()
     mw.garbage_collect_now.assert_called_once_with()
+
+
+def test_preexisting_cleanup_can_close_profile_after_chromium_update(session):
+    hooks, mw = session
+    hooks.profile_did_open[0]()
+    del sync_cleanup._cleanup._chromium
+    hooks.profile_will_close[0]()
+    sync(hooks)
+    mw.progress.single_shot.assert_not_called()
+
+
+@pytest.mark.parametrize("upgrade_during_sync", [False, True])
+def test_preexisting_cleanup_can_complete_sync_after_chromium_update(chromium, upgrade_during_sync):
+    hooks, mw, qt, page = chromium
+    if upgrade_during_sync:
+        hooks.sync_will_start[0]()
+    del sync_cleanup._cleanup._chromium
+    if not upgrade_during_sync:
+        hooks.sync_will_start[0]()
+    hooks.sync_did_finish[0]()
+    mw.progress.single_shot.call_args.args[1]()
+    mw.garbage_collect_now.assert_called_once_with()
+    page.setDevToolsPage.assert_called_once_with(qt.QWebEnginePage.return_value)
+    hooks.profile_will_close[0]()
+    qt.QWebEnginePage.return_value.deleteLater.assert_called_once_with()
