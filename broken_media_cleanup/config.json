@@ -1,4 +1,5 @@
 {
   "automatic": true,
-  "remove_references": true
+  "remove_references": true,
+  "remove_missing_references": true
 }

@@ -190,6 +190,7 @@ def test_hooks_registered():
         ("sync_will_start", "sync_started"),
         ("sync_did_finish", "sync_finished"),
         ("media_sync_did_start_or_stop", "media_sync_changed"),
+        ("media_sync_did_progress", "media_progress"),
         ("webview_did_receive_js_message", "on_message"),
     ]:
         getattr(addon.gui_hooks, hook).append.assert_any_call(getattr(addon.coordinator, method))
@@ -280,3 +281,147 @@ def test_reference_cleanup_can_be_switched_off_separately(app):
     drain()
     mw.col.media.trash_files.assert_called_once_with(["bad.mp3"])
     mw.col.db.list.assert_not_called()
+
+
+@pytest.fixture
+def syncing(app, monkeypatch):
+    cleanup, mw, queue, drain = app
+    monkeypatch.setattr(
+        addon, "tr", SimpleNamespace(sync_media_complete=lambda: "同期が完了しました")
+    )
+    mw.pm.media_syncing_enabled.return_value = True
+    mw.col.db.all.return_value = [(91, "question\x1fanswer [sound:absent.mp3]")]
+    mw.col.get_note.return_value.mod = 0
+    mw.col.get_note.return_value.fields = ["question", "answer [sound:absent.mp3]"]
+    cleanup.profile_opened()
+    drain()
+    mw.col.db.all.assert_not_called()
+    return app
+
+
+def finish_media(cleanup, mw):
+    mw.media_syncer.is_syncing.return_value = True
+    cleanup.media_sync_changed(True)
+    mw.media_syncer.is_syncing.return_value = False
+    cleanup.media_sync_changed(False)
+
+
+def test_only_successful_media_sync_removes_missing_refs_without_new_damage(syncing):
+    cleanup, mw, _, drain = syncing
+    cleanup.sync_started()
+    finish_media(cleanup, mw)
+    cleanup.sync_finished()
+    cleanup.media_progress("同期が完了しました")
+    drain()
+    mw.col.update_notes.assert_called_once()
+    assert mw.col.get_note.return_value.fields == ["question", "answer "]
+    cleanup.show_last()
+    report = addon.showText.call_args.args[0]
+    assert "absent.mp3" in report
+    assert "元に戻す" in report
+    assert "absent.mp3" not in str(mw.pm.profile)
+    cleanup.media_progress("同期が完了しました")
+    cleanup.request(manual=True)
+    drain()
+    mw.col.db.all.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "case", ["failed", "aborted", "disabled", "no_start", "closed", "off", "refs_off"]
+)
+def test_no_missing_cleanup_on_unsuccessful_or_disabled_sync(syncing, case):
+    cleanup, mw, _, drain = syncing
+    cleanup.sync_started()
+    if case != "no_start":
+        finish_media(cleanup, mw)
+    if case == "disabled":
+        mw.pm.media_syncing_enabled.return_value = False
+    elif case == "closed":
+        cleanup.profile_closed()
+        cleanup.profile_opened()
+    elif case == "off":
+        mw.addonManager.getConfig.return_value = {
+            "automatic": True,
+            "remove_missing_references": False,
+        }
+    elif case == "refs_off":
+        mw.addonManager.getConfig.return_value = {"automatic": True, "remove_references": False}
+    cleanup.sync_finished()
+    if case != "failed":
+        cleanup.media_progress("中止" if case == "aborted" else "同期が完了しました")
+    drain()
+    mw.col.db.all.assert_not_called()
+    mw.col.update_notes.assert_not_called()
+
+
+def test_success_after_periodic_media_sync_also_runs_without_toolbar_click(syncing):
+    cleanup, mw, _, drain = syncing
+    finish_media(cleanup, mw)
+    drain()
+    mw.col.db.all.assert_not_called()
+    cleanup.media_progress("同期が完了しました")
+    drain()
+    mw.col.update_notes.assert_called_once()
+
+
+def test_manual_cleanup_during_sync_respects_disabled_automatic_cleanup(syncing):
+    cleanup, mw, _, drain = syncing
+    mw.addonManager.getConfig.return_value = {"automatic": False}
+    cleanup.sync_started()
+    cleanup.request(manual=True)
+    finish_media(cleanup, mw)
+    cleanup.sync_finished()
+    cleanup.media_progress("同期が完了しました")
+    drain()
+    addon.showText.assert_called_once()
+    mw.col.db.all.assert_not_called()
+    mw.col.update_notes.assert_not_called()
+
+
+def test_new_sync_cancels_queued_missing_note_changes(syncing):
+    cleanup, mw, queue, drain = syncing
+    finish_media(cleanup, mw)
+    cleanup.media_progress("同期が完了しました")
+    while queue and not mw.col.db.all.called:
+        queue.pop(0)()
+    assert mw.col.db.all.called and queue
+    cleanup.sync_started()
+    drain()
+    mw.col.update_notes.assert_not_called()
+
+
+def test_leave_notes_edited_after_discovery_for_the_next_sync(syncing):
+    cleanup, mw, queue, drain = syncing
+    finish_media(cleanup, mw)
+    cleanup.media_progress("同期が完了しました")
+    while queue and not mw.col.db.all.called:
+        queue.pop(0)()
+    assert mw.col.db.all.called and queue
+    mw.col.get_note.return_value.mod = int(time.time()) + 1
+    drain()
+    mw.col.update_notes.assert_not_called()
+
+
+def test_disabling_media_sync_during_discovery_preserves_notes(syncing):
+    cleanup, mw, queue, drain = syncing
+    finish_media(cleanup, mw)
+    cleanup.media_progress("同期が完了しました")
+    queue.pop(0)()
+    queue.pop(0)()
+    mw.pm.media_syncing_enabled.return_value = False
+    drain()
+    mw.col.update_notes.assert_not_called()
+
+
+def test_failed_inventory_leaves_notes_intact_and_allows_retry(syncing):
+    cleanup, mw, _, drain = syncing
+    mw.col.db.all.side_effect = RuntimeError("read failed")
+    finish_media(cleanup, mw)
+    cleanup.media_progress("同期が完了しました")
+    drain()
+    mw.col.update_notes.assert_not_called()
+    mw.col.db.all.side_effect = None
+    finish_media(cleanup, mw)
+    cleanup.media_progress("同期が完了しました")
+    drain()
+    mw.col.update_notes.assert_called_once()

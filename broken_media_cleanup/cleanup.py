@@ -28,8 +28,13 @@ class Scan:
     cutoff: float
     files: dict[str, tuple[os.stat_result, str]] = field(default_factory=dict)
     skipped: int = 0
+    missing: set[str] = field(default_factory=set)
     notes: int = 0
     changes: Any = None
+
+
+def is_media_name(name: str) -> bool:
+    return not name.startswith((".", "_")) and os.path.splitext(name)[1].lower() in _EXTENSIONS
 
 
 def _inspect(path: Path, size: int, stop: Event) -> str | None:
@@ -58,10 +63,7 @@ def scan(folder: Path, stop: Event, *, since: float = 0, cutoff: float | None = 
         for entry in entries:
             if stop.is_set():
                 break
-            if (
-                entry.name.startswith((".", "_"))
-                or os.path.splitext(entry.name)[1].lower() not in _EXTENSIONS
-            ):
+            if not is_media_name(entry.name):
                 continue
             try:
                 info = entry.stat(follow_symlinks=False)

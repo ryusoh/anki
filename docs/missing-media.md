@@ -12,6 +12,13 @@ the **reference** is gone. They have different causes, so check which one you
 have first. References live in note fields; files live in
 `~/Library/Application Support/Anki2/<profile>/collection.media/`.
 
+The [broken media cleanup add-on](../broken_media_cleanup/config.md) removes
+references to missing local images, audio, and video after a successful media
+sync. To keep the references while diagnosing or recovering files, set
+`remove_missing_references` to `false` before syncing. If cleanup just ran,
+use **Edit → Undo** to restore the note fields. The add-on lists the affected
+filenames under **ツール → 破損メディアの整理 → 前回の整理結果**.
+
 To list every referenced-but-missing file (read-only, run from repo root):
 
 ```bash

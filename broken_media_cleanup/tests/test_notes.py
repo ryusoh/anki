@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from anki.errors import NotFoundError
 
 from broken_media_cleanup.cleanup import scan
 from broken_media_cleanup.notes import clean_collection
@@ -29,7 +30,7 @@ def collection(tmp_path):
 
     def read(nid):
         fields = db.execute("select flds from notes where id = ?", (nid,)).fetchone()[0]
-        return SimpleNamespace(id=nid, fields=fields.split("\x1f"))
+        return SimpleNamespace(id=nid, fields=fields.split("\x1f"), mod=0)
 
     col = Mock()
     col.db.list.side_effect = lambda sql, *args: [row[0] for row in db.execute(sql, args)]
@@ -41,7 +42,9 @@ def collection(tmp_path):
 
 def run(col, folder, **kwargs):
     stop = Event()
-    return clean_collection(col, scan(folder, stop, cutoff=time.time() + 5), stop, **kwargs)
+    return clean_collection(
+        col, scan(folder, stop, cutoff=time.time() + 5), stop, synced_at=1, **kwargs
+    )
 
 
 def test_save_once_for_all_fields_of_only_confirmed_files(collection):
@@ -117,3 +120,77 @@ def test_failed_note_read_leaves_media_available_for_retry(collection):
         run(col, folder)
     col.media.trash_files.assert_not_called()
     assert (folder / "bad.mp3").exists()
+
+
+def test_missing_only_cleanup_handles_all_fields_in_one_undo_step(collection):
+    col, folder, db = collection
+    db.executemany(
+        "insert into notes values(?, ?)",
+        [
+            (1, '語\x1f<div>例</div>[sound:gone.mp3][sound:gone.mp3]'),
+            (2, 'other\x1f<img src="gone%20photo.png">[sound:ok.mp3]'),
+            (3, 'plain\x1f[sound:new.mp3]'),
+        ],
+    )
+    report = run(col, folder, missing={1: {"gone.mp3"}, 2: {"gone photo.png"}, 3: {"old.mp3"}})
+    col.media.trash_files.assert_not_called()
+    col.update_notes.assert_called_once()
+    assert report.notes == 2
+    assert report.missing == {"gone.mp3", "gone photo.png"}
+    (saved,) = col.update_notes.call_args.args
+    assert {note.id: note.fields for note in saved} == {
+        1: ["語", "<div>例</div>"],
+        2: ["other", "[sound:ok.mp3]"],
+    }
+
+
+def test_deleted_note_does_not_block_other_missing_references(collection):
+    col, folder, db = collection
+    db.execute("insert into notes values(2,'term\x1f[sound:missing.mp3]')")
+    remaining = col.get_note(2)
+    col.get_note.side_effect = [NotFoundError("note deleted"), remaining]
+
+    report = run(col, folder, missing={1: {"deleted.wav"}, 2: {"missing.mp3"}})
+
+    assert report.notes == 1
+    assert report.missing == {"missing.mp3"}
+    assert remaining.fields == ["term", ""]
+    col.update_notes.assert_called_once_with([remaining])
+
+
+def test_recheck_each_missing_name_after_trash_and_before_save(collection):
+    col, folder, db = collection
+    (folder / "broken.jpg").touch()
+    db.execute(
+        "insert into notes values(1,?)",
+        ('term\x1f<img src="broken.jpg">[sound:arriving.mp3][sound:gone.mp3]',),
+    )
+    move = col.media.trash_files.side_effect
+
+    def finish_download(names):
+        move(names)
+        (folder / "arriving.mp3").write_bytes(b"audio")
+
+    col.media.trash_files.side_effect = finish_download
+    report = run(col, folder, missing={1: {"arriving.mp3", "gone.mp3"}})
+    assert set(report.files) == {"broken.jpg"}
+    assert report.missing == {"gone.mp3"}
+    col.update_notes.assert_called_once()
+    assert col.update_notes.call_args.args[0][0].fields == ["term", "[sound:arriving.mp3]"]
+
+
+def test_newly_present_file_no_longer_changes_note(collection):
+    col, folder, db = collection
+    db.execute("insert into notes values(1,'term\x1f[sound:returning.wav]')")
+    (folder / "returning.wav").write_bytes(b"restored audio")
+    report = run(col, folder, missing={1: {"returning.wav"}})
+    assert not report.missing
+    col.update_notes.assert_not_called()
+
+
+def test_disabling_references_applies_to_already_missing_files(collection):
+    col, folder, db = collection
+    report = run(col, folder, missing={1: {"gone.wav"}}, remove_refs=False)
+    assert not report.missing
+    col.get_note.assert_not_called()
+    col.update_notes.assert_not_called()
