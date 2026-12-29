@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import gc
-from dataclasses import dataclass
+from dataclasses import MISSING, Field, dataclass
 from functools import partial
 from types import GetSetDescriptorType
 from typing import Any, Callable
@@ -31,11 +31,13 @@ def _literal_factory(expr: ast.expr) -> Factory:
     return partial(literal, expr)
 
 
-def plain_class(cls: type) -> None:
-    if type(cls) is not type or cls.__base__ is not object or len(cls.__bases__) != 1:
+def plain_class(cls: type, base: type = object) -> None:
+    if type(cls) is not type or cls.__base__ is not base or len(cls.__bases__) != 1:
         raise RestartRequired
     namespace = vars(cls)
-    if not isinstance(namespace.get("__dict__"), GetSetDescriptorType):
+    if base is object and not isinstance(namespace.get("__dict__"), GetSetDescriptorType):
+        raise RestartRequired
+    if base is not object and "__dict__" in namespace:
         raise RestartRequired
     if namespace.keys() & {
         "__slots__",
@@ -155,21 +157,42 @@ class Migration:
         return result
 
 
+def _disposable(value: Any, field: Field[Any]) -> bool:
+    # Avoid invoking user equality or truthiness while checking discarded data.
+    if field.default is not MISSING:
+        return value is field.default
+    return (
+        type(value) is field.default_factory
+        and any(type(value) is t for t in (list, dict, set, tuple))
+        and not value
+    )
+
+
 def prepare_instances(
     by_type: dict[int, dict[str, Factory]],
-) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    removals: dict[int, dict[str, Field[Any]]],
+) -> list[tuple[dict[str, Any], dict[str, Any], tuple[str, ...]]]:
     """Include instances retained only by bound callbacks, timers or other add-ons."""
-    if not by_type:
+    if not by_type and not removals:
         return []
     if gc.get_freeze_count():
         raise RestartRequired
     pending = []
+    seen: set[int] = set()
     for obj in gc.get_objects():
-        fields = by_type.get(id(type(obj)))
-        if fields is None:
+        key = id(type(obj))
+        if key not in by_type and key not in removals:
             continue
+        fields = by_type.get(key, {})
+        removed = removals.get(key, {})
         state = object.__getattribute__(obj, "__dict__")
-        if type(state) is not dict or state.keys() & fields.keys():
+        if type(state) is not dict or id(state) in seen or state.keys() & fields.keys():
             raise RestartRequired
-        pending.append((state, {name: factory() for name, factory in fields.items()}))
+        seen.add(id(state))
+        for name, field in removed.items():
+            if name not in state or not _disposable(state[name], field):
+                raise RestartRequired
+        pending.append(
+            (state, {name: factory() for name, factory in fields.items()}, tuple(removed))
+        )
     return pending
