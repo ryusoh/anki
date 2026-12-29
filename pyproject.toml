@@ -117,6 +117,7 @@ root_packages = [
     "add_cards_deck_sync",
     "sync_cleanup",
     "sync_addon_reload",
+    "broken_media_cleanup",
 ]
 
 [[tool.importlinter.contracts]]
@@ -155,6 +156,7 @@ modules = [
     "add_cards_deck_sync",
     "sync_cleanup",
     "sync_addon_reload",
+    "broken_media_cleanup",
 ]
 
 
