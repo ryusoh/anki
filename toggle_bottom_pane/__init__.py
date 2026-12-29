@@ -1,11 +1,37 @@
-from aqt import gui_hooks, mw
+from anki.hooks import wrap
+from aqt import appVersion, gui_hooks, mw
+from aqt.deckbrowser import DeckBrowser
 from aqt.qt import QEvent, QObject, Qt
 
 bottom_visible = False
+_buttons_pending = False
 _top_filter = None
 
 
+def draw_deck_buttons(browser, *, _old):
+    """Coalesce refreshes of a hidden, already loaded Decks toolbar."""
+    global _buttons_pending
+    web = browser.bottom.web
+    context = getattr(web, "_bridge_context", None)
+    if (
+        not bottom_visible
+        and mw.state == "deckBrowser"
+        and browser is mw.deckBrowser
+        and web is mw.bottomWeb
+        and web.isHidden()
+        and getattr(web, "_domDone", False)
+        and type(context).__name__ == "DeckBrowserBottomBar"
+        and getattr(context, "deck_browser", None) is browser
+    ):
+        _buttons_pending = True
+        return
+    _buttons_pending = False
+    _old(browser)
+
+
 def update_visibility():
+    if bottom_visible and _buttons_pending and mw.state == "deckBrowser":
+        mw.deckBrowser._drawButtons()
     if getattr(mw, "state", None) in ["deckBrowser", "overview"]:
         if hasattr(mw, "bottomWeb"):
             mw.bottomWeb.setVisible(bottom_visible)
@@ -14,6 +40,9 @@ def update_visibility():
 
 
 def on_state_did_change(new_state, old_state):
+    global _buttons_pending
+    if new_state != "deckBrowser":
+        _buttons_pending = False
     if new_state in ["deckBrowser", "overview"]:
         update_visibility()
     elif new_state == "review":
@@ -112,6 +141,13 @@ def on_webview_did_receive_js_message(handled, message, context):
         return (True, None)
     return handled
 
+
+if appVersion == "25.02.5":
+    _draw = getattr(DeckBrowser, "_drawButtons", None)
+    if getattr(_draw, "__module__", None) == "aqt.deckbrowser" and not hasattr(
+        _draw, "__wrapped__"
+    ):
+        DeckBrowser._drawButtons = wrap(_draw, draw_deck_buttons, "around")
 
 gui_hooks.main_window_did_init.append(on_main_window_did_init)
 gui_hooks.state_did_change.append(on_state_did_change)
