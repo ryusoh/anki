@@ -1,8 +1,8 @@
-import sys
-import time
-from typing import Any
+from __future__ import annotations
 
-from anki.utils import ids2str, int_time
+import sys
+
+from anki.utils import int_time
 from aqt import mw
 from aqt.qt import *
 
@@ -33,26 +33,6 @@ from .printing import conditionString, nowLater
 from .strings import getColor, getHeader, getOverlay
 
 debugWrongLine = debug
-
-
-# Dict from deck id to deck node
-idToNode: dict[int, Any] = {}
-idToOldNode: dict[int, Any] = {}
-
-
-def idFromOldNode(node):
-    # Look at aqt/deckbrowser.py for a description of node
-    try:
-        _, did, _, _, _, _ = node
-        return did
-    except Exception as e:
-        # Fallback for Anki versions where node is an object, not a tuple
-        import logging
-
-        logging.getLogger(__name__).debug(
-            f"Failed to unpack old node tuple, falling back to node.deck_id: {e}"
-        )
-        return node.deck_id
 
 
 # The list of column in configuration which does not exists, and such that the user was already warned about it.
@@ -98,7 +78,9 @@ class DeckNode:
     givenUp
     """
 
-    def __init__(self, mw, oldNode, endedParent=False, givenUpParent=False, pauseParent=False):
+    def __init__(
+        self, mw, oldNode, notes, endedParent=False, givenUpParent=False, pauseParent=False
+    ):
         # Look at aqt/deckbrowser.py for a description of oldNode
         "Build the new deck tree or subtree (with extra info) by traversing the old one."
 
@@ -136,20 +118,19 @@ class DeckNode:
 
         self.initDicts()
         self.setSymbolsParameters()
-        self.setChildren()
-        self.setDeckLevel()
+        self.setChildren(notes)
+        self.setDeckLevel(notes)
         self.setSubdeck()
 
         self.fromSetToCount()
         self.setText()
 
-    def setDeckLevel(self):
+    def setDeckLevel(self, notes):
         """Compute every informations which does not need access to
         children"""
         self.setConfParameters()
         self.initCountFromDb()  # count information of card from database
-        self.initNid()  # set of note from database
-        self.initTagged()  # set of marked/lapsed notes
+        self.initNotes(notes)
         self.initTimeDue()
         self.initFromAlreadyComputed()
         self.initCountSum()  # basic sum from database information
@@ -259,47 +240,12 @@ class DeckNode:
         self.absoluteDeckSum("cards seen today", "learning today", "review today")
         self.absoluteDeckSum("today", "cards seen today", "new today")
 
-    def initNid(self):
-        """set the set of nids of this deck"""
-        self.addSet(
-            "deck",
-            "notes",
-            set(mw.col.db.list("""select  nid from cards where did = ?""", self.did)),
-        )
-
-    def initTagged(self):
-        """set the set of marked cards of this deck, and someMarked"""
-        self.addSet(
-            "deck",
-            "marked",
-            set(
-                mw.col.db.list(
-                    """select  id from notes where tags like '%marked%' and (not (tags like '%notMain%')) and id in """
-                    + ids2str(self.noteSet["deck"]["notes"])
-                )
-            ),
-        )
-        self.addSet(
-            "deck",
-            "leech",
-            set(
-                mw.col.db.list(
-                    """select  id from notes where tags like '%leech%' and (not (tags like '%notMain%')) and id in """
-                    + ids2str(self.noteSet["deck"]["notes"])
-                )
-            ),
-        )
-        self.someMarked = bool(self.noteSet["deck"]["marked"])
-
-        # if self.containsBookSymbol:
-        #     self.endedMarkedDescendant = self.endedMarkedDescendant and self.containsEndSymbol and self.isEmpty
-        # if self.markedNotes and self.containsEndSymbol and self.isEmpty:
-        #     self.endedMarkedDescendant = True
-        # self.addCount("absolute","deck","marked", len(self.markedNotes))
-        # self.addCount("absolute","subdeck","marked", len(self.markedNotesRec))
-        # self.param["someMarked"] = self.count["absolute"]["subdeck"]["marked"]>0
-
-        # self.endedMarkedDescendant = False
+    def initNotes(self, notes: tree.NoteIndex):
+        nids = notes.by_deck.get(self.did, set())
+        self.addSet("deck", "notes", nids)
+        self.addSet("deck", "marked", nids & notes.marked)
+        self.addSet("deck", "leech", nids & notes.leech)
+        self.someMarked = self.did in notes.marked_decks or bool(self.noteSet["deck"]["marked"])
 
     def initTimeDue(self):
         """find the time before the first element in learning can be seen"""
@@ -310,12 +256,12 @@ class DeckNode:
             f"""For deck {self.name} with id {self.did!r}, we get from tree {fromTree} and thus {self.timeDue["deck"]}."""
         )
 
-    def setChildren(self):
+    def setChildren(self, notes):
         """create node from every child and save them in
         self.children"""
         self.children = list()
         for oldChild in self.oldChildren:
-            childNode = make(oldChild, self.ended, self.givenUp, self.pause)
+            childNode = DeckNode(self.mw, oldChild, notes, self.ended, self.givenUp, self.pause)
             self.children.append(childNode)
 
     def setEndedMarkedDescendant(self):
@@ -744,16 +690,6 @@ class DeckNode:
         )
 
 
-def make(oldNode, endedParent=False, givenUpParent=False, pauseParent=False):
-    """Essentially similar to DeckNode, but return an element already computed if it exists in the base"""
-    did = idFromOldNode(oldNode)
-    if oldNode is not idToOldNode.get(did):
-        node = DeckNode(mw, oldNode, endedParent, givenUpParent, pauseParent)
-        idToNode[did] = node
-        idToOldNode[did] = oldNode
-    return idToNode[did]
-
-
 def _column_has_data(nodes, conf):
     for node in nodes:
         if node.hasColumnValue(conf):
@@ -786,19 +722,11 @@ def renderDeckTree(self, nodes, depth=0):
     if not nodes:
         return ""
     if depth == 0:
-        tree.computeValues()
-        tree.computeTime()
-        # convert nodes
-        try:
-            nodes = [make(node) for node in nodes]
-        except Exception as e:
-            # Fallback for Anki versions where nodes list is wrapped in an object
-            import logging
-
-            logging.getLogger(__name__).debug(
-                f"Failed to iterate nodes, falling back to nodes.children: {e}"
-            )
-            nodes = [make(node) for node in nodes.children]
+        required = tree.required_counts(getUserOption("columns"))
+        tree.computeValues(required)
+        tree.computeTime(required)
+        notes = tree.NoteIndex(mw.col.db, required, getUserOption().get("do color marked", False))
+        nodes = [DeckNode(mw, node, notes) for node in getattr(nodes, "children", nodes)]
         buf = _render_deck_tree_header(nodes)
         buf += self._topLevelDragRow()
     else:
@@ -807,7 +735,6 @@ def renderDeckTree(self, nodes, depth=0):
         buf += self._deckRow(node, depth, len(nodes))
     if depth == 0:
         buf += self._topLevelDragRow()
-        time.time()
     return buf
 
 

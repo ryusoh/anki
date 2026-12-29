@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+from collections import defaultdict
 from typing import Any
 
 from anki.utils import int_time
@@ -11,7 +14,29 @@ from .debug import debug
 values: dict[str, dict] = dict()
 
 
-def computeValues():
+def required_counts(columns) -> set[str]:
+    """Expand visible columns, including bar segments, paired values and row styling."""
+    # Percentages, empty-deck styling and the review split use these totals.
+    names = {"cards", "unseen", "review due"}
+    for column in columns:
+        if not column.get("present", True):
+            continue
+        name = column["name"]
+        if name == "bar":
+            names.update(column.get("names", []))
+        else:
+            names.update(name.split("/"))
+
+    if names.intersection({"flags", "all flags"}):
+        names.update(f"flag {i}" for i in range(5))
+    if names.intersection({"today", "cards seen today"}) or any(
+        name.startswith("learning ") for name in names
+    ):
+        names.add("learning now")
+    return names
+
+
+def computeValues(required: set[str] | None = None):
     debug("Compute values")
     cutoff = int_time() + mw.col.get_config('collapseTime')
     today = mw.col.sched.today
@@ -47,14 +72,14 @@ def computeValues():
     ]
 
     # Group queries by table
-    queries_by_table = {}
+    queries_by_table: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
     for name, condition, addend, table in queriesCardCount:
-        if not table:
-            table = "cards"
-        if table not in queries_by_table:
-            queries_by_table[table] = []
-        queries_by_table[table].append((name, condition, addend))
-        values[name] = dict()
+        # DeckNode builds derived columns from these keys, even when hidden.
+        values[name] = {}
+        if required is not None and name not in required:
+            if not (name.startswith("learning ") and "learning now" in required):
+                continue
+        queries_by_table[table or "cards"].append((name, condition, addend))
 
     for table, query_list in queries_by_table.items():
         select_parts = ["did"]
@@ -81,9 +106,43 @@ def computeValues():
 times: dict[int, Any] = {}
 
 
-def computeTime():
+def computeTime(required: set[str] | None = None):
     times.clear()
+    if required is not None and "learning now" not in required:
+        return
     for did, time in mw.col.db.all(
         f"select did,min(case when queue = {QUEUE_LRN} then due else null end) from cards group by did"
     ):
         times[did] = time
+
+
+class NoteIndex:
+    """Note IDs for one deck tree render, including any visible progress bars."""
+
+    def __init__(self, db, required: set[str], color_marked: bool):
+        self.by_deck: dict[int, set[int]] = defaultdict(set)
+        self.marked: set[int] = set()
+        self.leech: set[int] = set()
+        self.marked_decks: set[int] = set()
+
+        if required.intersection({"notes", "marked", "leech"}):
+            self._load_counts(db)
+        elif color_marked:
+            query = """
+                SELECT DISTINCT did FROM cards WHERE nid IN (
+                    SELECT id FROM notes WHERE tags LIKE '%marked%' AND tags NOT LIKE '%notMain%'
+                )
+            """
+            self.marked_decks.update(db.list(query))
+
+    def _load_counts(self, db):
+        for did, nid in db.all("SELECT did, nid FROM cards"):
+            self.by_deck[did].add(nid)
+        for nid, marked, leech in db.all(
+            """SELECT id, tags LIKE '%marked%', tags LIKE '%leech%' FROM notes
+            WHERE (tags LIKE '%marked%' OR tags LIKE '%leech%') AND tags NOT LIKE '%notMain%'"""
+        ):
+            if marked:
+                self.marked.add(nid)
+            if leech:
+                self.leech.add(nid)

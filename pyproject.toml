@@ -115,6 +115,7 @@ root_packages = [
     "reflow_paragraphs",
     "deck_scoped_dupes",
     "add_cards_deck_sync",
+    "sync_cleanup",
     "sync_addon_reload",
 ]
 
@@ -152,6 +153,7 @@ modules = [
     "reflow_paragraphs",
     "deck_scoped_dupes",
     "add_cards_deck_sync",
+    "sync_cleanup",
     "sync_addon_reload",
 ]
 
