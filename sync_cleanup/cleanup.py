@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .chromium import ChromiumCleanup
+from .memory import MemoryReport
 
 
 class SyncCleanup:
@@ -44,11 +45,12 @@ class SyncCleanup:
 
         def collect() -> None:
             if self._pending is token and mw.col is not None:
-                self._pending = None
+                report = MemoryReport(mw, lambda: self._pending is token and mw.col is not None)
                 mw.garbage_collect_now()
                 if not hasattr(self, "_chromium"):
                     self._chromium = ChromiumCleanup()
-                self._chromium.collect(mw)
+                if not self._chromium.collect(mw, report.finished):
+                    report.finished()
 
         # sync_did_finish precedes Anki's reset. The one-shot waits for
         # progress dialogs and runs on the UI thread, like Anki's dialog GC.
