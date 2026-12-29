@@ -125,3 +125,56 @@ def test_only_successful_current_versioned_exports_are_cacheable(case, page, tmp
     assert response.headers["Cache-Control"] == (
         "private, max-age=300" if case in ("valid", "revalidated") else policy
     )
+
+
+def deck_page():
+    from enhance_main_window.htmlAndCss import js
+
+    page = content()
+    page.head = "<style>body{margin:0}</style>"
+    page.js[1:1] = ["js/vendor/jquery.min.js", "js/vendor/jquery-ui.min.js", "js/deckbrowser.js"]
+    page.js.pop()
+    page.body = f"<script>{js}</script>" + page.body
+    return page
+
+
+def test_deck_drag_setup_runs_once_after_parsing_and_keeps_script_order(page):
+    data = deck_page()
+    addon_assets.version_scripts(data, page.deckBrowser)
+    assert data.js[0] == "js/webview.js"
+    assert data.js[1].startswith(f"/_addons/{GLASS}?emw=")
+    assert data.js[2].startswith(f"/_addons/{GOVERNOR}?emw=")
+    assert len(data.js) == 3
+    jquery = '<script defer src="/_anki/js/vendor/jquery.min.js"></script>'
+    ui = '<script defer src="/_anki/js/vendor/jquery-ui.min.js"></script>'
+    assert data.head.endswith(jquery + ui)
+    assert data.body.count('document.addEventListener("DOMContentLoaded", init,') == 1
+    assert "dragColumn:" in data.body
+    addon_assets.version_scripts(data, page.deckBrowser)
+    assert data.head.count(jquery) == data.head.count(ui) == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["overview", "toolbar", "no-header", "extra", "reordered", "inline", "external"]
+)
+def test_preserve_script_dependencies_outside_known_deck_page(page, case):
+    data = deck_page()
+    ctx = page.deckBrowser
+    if case == "overview":
+        ctx = page.overview
+    if case == "toolbar":
+        ctx = type("DeckBrowserBottomBar", (), {"deck_browser": ctx})()
+    if case == "no-header":
+        data.body = "<main></main>"
+    if case == "extra":
+        data.js.append("/_addons/other/consumer.js")
+    if case == "reordered":
+        data.js[1], data.js[2] = data.js[2], data.js[1]
+    if case == "inline":
+        data.body += "<script>$('.row').draggable()</script>"
+    if case == "external":
+        data.body += "<SCRIPT src='/_addons/other/consumer.js'></SCRIPT>"
+    before = data.js[:4]
+    addon_assets.version_scripts(data, ctx)
+    assert data.js[:4] == before
+    assert "defer" not in data.head

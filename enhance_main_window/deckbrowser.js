@@ -35,7 +35,11 @@ function init() {
     hoverClass: "drag-hover",
   });
 }
-$(init);
+if (typeof jQuery === "function") {
+  $(init);
+} else {
+  document.addEventListener("DOMContentLoaded", init, { once: true });
+}
 
 function handleDropEvent(event, ui) {
   const draggedDeckId = ui.draggable.attr("id");
