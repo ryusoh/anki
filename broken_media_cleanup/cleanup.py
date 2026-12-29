@@ -29,6 +29,7 @@ class Scan:
     files: dict[str, tuple[os.stat_result, str]] = field(default_factory=dict)
     skipped: int = 0
     missing: set[str] = field(default_factory=set)
+    unused: set[str] = field(default_factory=set)
     notes: int = 0
     changes: Any = None
 

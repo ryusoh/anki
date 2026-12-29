@@ -1,5 +1,6 @@
 {
   "automatic": true,
   "remove_references": true,
-  "remove_missing_references": true
+  "remove_missing_references": true,
+  "trash_unused_media": true
 }

@@ -19,6 +19,12 @@ sync. To keep the references while diagnosing or recovering files, set
 use **Edit → Undo** to restore the note fields. The add-on lists the affected
 filenames under **ツール → 破損メディアの整理 → 前回の整理結果**.
 
+After a successful normal collection sync followed by media sync, the add-on
+also moves unreferenced media older than 24 hours to Anki's trash. Disable
+`trash_unused_media` to keep these files. To recover files, disable automatic
+cleanup and restore the trash from **Tools → Check Media**. Undo restores
+note edits only.
+
 To list every referenced-but-missing file (read-only, run from repo root):
 
 ```bash
