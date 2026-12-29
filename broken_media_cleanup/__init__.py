@@ -278,7 +278,9 @@ class Cleanup:
                     files.skipped += unused.skipped
                 finished(files)
                 return
-            remove_refs = _config().get("remove_references", True) is True
+            config = _config()
+            remove_refs = config.get("remove_references", True) is True
+            tag_empty_notes = config.get("tag_empty_notes", True) is True
 
             def commit(active: Any) -> Scan:
                 if active is not col or stop.is_set():
@@ -293,6 +295,7 @@ class Cleanup:
                     files,
                     stop,
                     remove_refs=remove_refs,
+                    tag_empty_notes=tag_empty_notes,
                     missing=inventory.refs.missing,
                     repeated=repeated,
                     synced_at=synced_at,
@@ -322,6 +325,8 @@ class Cleanup:
             summary += f"\n見つからないファイル {len(result.missing)} 件の参照を整理しました。"
         if result.notes:
             summary += f"\nノート {result.notes} 件のメディア参照を更新しました。「元に戻す」で復元できます。"
+        if result.tagged:
+            summary += f"\n空になったノート {result.tagged} 件に「cf」タグを付けました。"
         if result.skipped:
             summary += f"\n{result.skipped} 件をスキップしました。"
         report = summary

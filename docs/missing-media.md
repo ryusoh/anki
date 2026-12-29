@@ -47,6 +47,13 @@ block separated two pieces of text, a line break keeps them apart. Existing blan
 lines and empty tags stay in place. Filename changes alone leave the layout
 untouched. **Edit → Undo** restores the references and layout together.
 
+If removing references leaves every field without text or media, cleanup adds
+the `cf` tag. Whitespace, line breaks and empty formatting tags don't count as
+content. Cleanup preserves existing tags and skips notes that were already
+empty. Search for `tag:cf` in Browse to review tagged notes. **Edit → Undo**
+reverses the tag addition and field edits together. Set `tag_empty_notes` to
+`false` to turn off tagging while keeping reference cleanup enabled.
+
 To list every referenced-but-missing file (read-only, run from repo root):
 
 ```bash

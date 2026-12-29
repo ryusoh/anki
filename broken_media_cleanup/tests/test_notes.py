@@ -30,7 +30,7 @@ def collection(tmp_path):
 
     def read(nid):
         fields = db.execute("select flds from notes where id = ?", (nid,)).fetchone()[0]
-        return SimpleNamespace(id=nid, fields=fields.split("\x1f"), mod=0)
+        return SimpleNamespace(id=nid, fields=fields.split("\x1f"), mod=0, tags=[])
 
     col = Mock()
     col.db.list.side_effect = lambda sql, *args: [row[0] for row in db.execute(sql, args)]
@@ -45,6 +45,95 @@ def run(col, folder, **kwargs):
     return clean_collection(
         col, scan(folder, stop, cutoff=time.time() + 5), stop, synced_at=1, **kwargs
     )
+
+
+def test_tag_only_notes_that_lose_their_last_content_in_the_same_save(collection):
+    col, folder, db = collection
+    (folder / "bad.jpg").touch()
+    db.executemany(
+        "insert into notes values(?, ?)",
+        [
+            (1, '<img src="bad.jpg">\x1f[sound:gone.mp3]'),
+            (2, '<img src="bad.jpg">\x1fanswer'),
+            (3, '\x1f'),
+        ],
+    )
+    notes = {nid: col.get_note(nid) for nid in (1, 2, 3)}
+    notes[1].tags = ["study", "topic::audio"]
+    col.get_note.side_effect = notes.__getitem__
+    report = run(col, folder, missing={1: {"gone.mp3"}, 3: {"gone.mp3"}})
+    col.update_notes.assert_called_once_with([notes[1], notes[2]])
+    assert notes[1].fields == ["", ""]
+    assert notes[1].tags == ["study", "topic::audio", "cf"]
+    assert notes[2].tags == notes[3].tags == []
+    assert report.tagged == 1
+
+
+def test_tag_when_only_spacing_and_empty_markup_remain_in_all_fields(collection):
+    col, folder, db = collection
+    spacing = "<div><b>&nbsp;</b><br/></div><!-- comment -->\x1f \t\n&#160;\u200b"
+    db.execute(
+        "insert into notes values(1, ?)",
+        ("<p>[sound:gone.mp3]</p>\x1f" + spacing,),
+    )
+    report = run(col, folder, missing={1: {"gone.mp3"}})
+    note = col.update_notes.call_args.args[0][0]
+    assert note.fields == ["", *spacing.split("\x1f")]
+    assert note.tags == ["cf"]
+    assert report.tagged == 1
+
+
+@pytest.mark.parametrize("existing", ["cf", "CF", "cf::child"])
+def test_add_cf_once_using_anki_tag_matching(collection, existing):
+    col, folder, db = collection
+    db.execute("insert into notes values(1, '[sound:gone.mp3]')")
+    note = col.get_note(1)
+    note.tags = [existing]
+    col.get_note.side_effect = [note]
+    report = run(col, folder, missing={1: {"gone.mp3"}})
+    col.update_notes.assert_called_once_with([note])
+    assert note.fields == [""]
+    if existing == "cf::child":
+        assert note.tags == ["cf::child", "cf"]
+        assert report.tagged == 1
+    else:
+        assert note.tags == [existing]
+        assert report.tagged == 0
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "&lt;br&gt;",
+        "[sound:keep.mp3]",
+        '<img src="https://example.org/photo.jpg">',
+        '<img srcset="keep.jpg 2x">',
+        '<video poster="cover.png"></video>',
+        '<audio><source src="keep.mp3"></audio>',
+        '<object data="keep.mp4"></object>',
+        '<svg><circle r="4"/></svg>',
+        '<span style="background-image: url(keep.jpg)"></span>',
+        "<style>div {background: url(keep.jpg)}</style>",
+    ],
+)
+def test_no_tag_if_any_field_still_has_text_or_media(collection, content):
+    col, folder, db = collection
+    db.execute("insert into notes values(1, ?)", ("[sound:gone.mp3]\x1f<br>\x1f" + content,))
+    report = run(col, folder, missing={1: {"gone.mp3"}})
+    note = col.update_notes.call_args.args[0][0]
+    assert note.fields == ["", "<br>", content]
+    assert note.tags == []
+    assert report.tagged == 0
+
+
+def test_malformed_entity_in_another_field_cannot_interrupt_cleanup(collection):
+    col, folder, db = collection
+    (folder / "bad.jpg").touch()
+    malformed = "&#" + "9" * 5000 + ";"
+    db.execute("insert into notes values(1, ?)", ('<img src="bad.jpg">\x1f' + malformed,))
+    report = run(col, folder)
+    assert report.notes == 1 and report.tagged == 0
+    assert col.update_notes.call_args.args[0][0].fields == ["", malformed]
 
 
 def test_save_once_for_all_fields_of_only_confirmed_files(collection):
@@ -163,7 +252,7 @@ def test_recheck_each_missing_name_after_trash_and_before_save(collection):
     (folder / "broken.jpg").touch()
     db.execute(
         "insert into notes values(1,?)",
-        ('term\x1f<img src="broken.jpg">[sound:arriving.mp3][sound:gone.mp3]',),
+        ('<br>\x1f<img src="broken.jpg">[sound:arriving.mp3][sound:gone.mp3]',),
     )
     move = col.media.trash_files.side_effect
 
@@ -176,7 +265,9 @@ def test_recheck_each_missing_name_after_trash_and_before_save(collection):
     assert set(report.files) == {"broken.jpg"}
     assert report.missing == {"gone.mp3"}
     col.update_notes.assert_called_once()
-    assert col.update_notes.call_args.args[0][0].fields == ["term", "[sound:arriving.mp3]"]
+    saved = col.update_notes.call_args.args[0][0]
+    assert saved.fields == ["<br>", "[sound:arriving.mp3]"]
+    assert saved.tags == [] and report.tagged == 0
 
 
 def test_newly_present_file_no_longer_changes_note(collection):
