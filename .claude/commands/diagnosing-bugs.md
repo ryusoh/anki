@@ -34,6 +34,10 @@ sequence: unicase` under raw `sqlite3.connect` — use
 - **Undo disappears after a report.** Anki 25.02.5 clears undo history when
   a DBProxy query starts with `WITH`. Put the CTE inside `SELECT … FROM (WITH …)`
   and verify review → render → undo on a disposable collection.
+- **Deck navigation cache misses.** Include the overview bottom bar in
+  benchmarks. On Anki 25.02.5, `sched.have_buried()` can advance SQLite's
+  `total_changes()` even when the collection modification time and
+  `data_version` stay unchanged. Compare cache keys before and after this call.
 - **Live Anki quit/hang bugs:** `AnkiQt.closeEvent` calls `event.ignore()`
   before running `profile_will_close` → `aqt.dialogs.closeAll` →
   `_unloadCollection`; check `backups/` timestamps to see whether teardown
