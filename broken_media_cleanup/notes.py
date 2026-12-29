@@ -1,4 +1,4 @@
-"""Batch Anki note edits for the files moved in one cleanup."""
+"""Batch Anki note edits for trashed and missing media in one cleanup."""
 
 from __future__ import annotations
 
@@ -6,7 +6,10 @@ from threading import Event
 from typing import Any
 from unicodedata import normalize
 
+from anki import errors  # type: ignore
+
 from .cleanup import Scan, move_to_trash
+from .missing_media import absent
 from .references import remove_references
 
 # Encoded filenames can differ from every literal spelling on disk.
@@ -34,33 +37,59 @@ def _candidate_ids(col: Any, files: Scan, stop: Event) -> set[int]:
     return candidates
 
 
-def clean_collection(col: Any, files: Scan, stop: Event, *, remove_refs: bool = True) -> Scan:
-    # Read and parse before moving anything. If a file is skipped, replan against
-    # only the confirmed moves using the original note fields.
-    names = set(files.files)
+def clean_collection(
+    col: Any,
+    files: Scan,
+    stop: Event,
+    *,
+    remove_refs: bool = True,
+    missing: dict[int, set[str]] | None = None,
+    synced_at: int = 0,
+) -> Scan:
+    # Read and parse before moving anything. Replan from the original fields if a
+    # file was skipped or arrived between discovery and the collection operation.
+    damaged = set(files.files)
+    missing = missing or {}
     planned = []
     if remove_refs:
-        for nid in sorted(_candidate_ids(col, files, stop)):
+        for nid in sorted(_candidate_ids(col, files, stop) | missing.keys()):
             if stop.is_set():
                 break
-            note = col.get_note(nid)
+            try:
+                note = col.get_note(nid)
+            except errors.NotFoundError:
+                # A note can be deleted between discovery and this collection operation.
+                if nid in missing:
+                    continue
+                raise
+            candidates = missing[nid] if nid in missing and note.mod < synced_at else set()
+            lost = {
+                name
+                for name in candidates - damaged
+                if any(remove_references(field, {name}) != field for field in note.fields)
+            }
+            names = damaged | lost
             fields = [remove_references(field, names) for field in note.fields]
             if fields != note.fields:
-                planned.append((note, fields))
+                planned.append((note, fields, lost))
 
     result = move_to_trash(files, col.media.trash_files, stop)
-    if not planned or not result.files or stop.is_set():
+    if not planned or stop.is_set():
         return result
 
     moved = set(result.files)
     changed = []
-    for note, fields in planned:
-        if moved != names:
-            fields = [remove_references(field, moved) for field in note.fields]
+    removed = set()
+    for note, fields, lost in planned:
+        still_missing = {name for name in lost if absent(files.folder, name)}
+        if moved != damaged or lost != still_missing:
+            fields = [remove_references(field, moved | still_missing) for field in note.fields]
         if fields != note.fields:
             note.fields[:] = fields
+            removed.update(still_missing)
             changed.append(note)
     if changed and not stop.is_set():
         result.changes = col.update_notes(changed)
         result.notes = len(changed)
+        result.missing = removed
     return result
