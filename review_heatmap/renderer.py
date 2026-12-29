@@ -80,9 +80,8 @@ class _StatsVisual(NamedTuple):
 
 class _RenderCache(NamedTuple):
     html: str
-    arguments: Tuple[HeatmapView, Optional[int], Optional[int], bool]
-    deck: int
-    col_state: int
+    key: tuple
+    report: Optional[ActivityReport]
 
 
 class HeatmapRenderer:
@@ -134,7 +133,7 @@ class HeatmapRenderer:
         self._mw: AnkiQt = mw
         self._config: ConfigManager = config
         self._reporter: ActivityReporter = reporter
-        self._render_cache: Optional[_RenderCache] = None
+        self._render_cache: dict[HeatmapView, _RenderCache] = {}
 
     def render(
         self,
@@ -143,18 +142,37 @@ class HeatmapRenderer:
         limfcst: Optional[int] = None,
         current_deck_only: bool = False,
     ) -> str:
-        if self._render_cache and self._cache_still_valid(
-            view, limhist, limfcst, current_deck_only
-        ):
-            return self._render_cache.html
-
+        col = self._mw.col
+        self._reporter.set_collection(col)
         prefs = self._config["profile"]
+        # Selecting the current deck advances the undo step even without a write.
+        # SQLite counts writes on this connection and commits from other connections.
+        key = (
+            col.db,
+            col.db.first("SELECT total_changes(), data_version FROM pragma_data_version"),
+            col.sched.today,
+            self._reporter._today,
+            self._reporter._offset,
+            col.decks.current()["id"] if current_deck_only else None,
+            limhist,
+            limfcst,
+            json.dumps(self._config["synced"]),
+            prefs["display"][view.name],
+            prefs["statsvis"],
+        )
+        cached = self._render_cache.get(view)
+        if cached and cached.key == key:
+            if not current_deck_only and cached.report:
+                self._save_current_perf(cached.report)
+            return cached.html
 
         report = self._reporter.get_report(
             limhist=limhist, limfcst=limfcst, current_deck_only=current_deck_only
         )
         if report is None:
-            return HTML_MAIN_ELEMENT.format(content=HTML_INFO_NODATA, classes="")
+            html = HTML_MAIN_ELEMENT.format(content=HTML_INFO_NODATA, classes="")
+            self._render_cache[view] = _RenderCache(html, key, None)
+            return html
 
         dynamic_legend = self._dynamic_legend(report.stats.activity_daily_avg.value)
         heatmap_legend = self._heatmap_legend(dynamic_legend)
@@ -179,36 +197,16 @@ class HeatmapRenderer:
 
         render = HTML_MAIN_ELEMENT.format(content=heatmap + stats, classes=" ".join(classes))
 
-        self._render_cache = _RenderCache(
-            html=render,
-            arguments=(view, limhist, limfcst, current_deck_only),
-            deck=self._mw.col.decks.current(),
-            col_state=self._get_col_state(),
-        )
+        self._render_cache[view] = _RenderCache(render, key, report)
 
         return render
 
     def set_activity_reporter(self, reporter: ActivityReporter):
+        self.invalidate_cache()
         self._reporter = reporter
 
     def invalidate_cache(self):
-        self._render_cache = None
-
-    def _get_col_state(self) -> int:
-        if hasattr(self._mw.col, "undo_status"):
-            return self._mw.col.undo_status().last_step
-        return self._mw.col.mod
-
-    def _cache_still_valid(self, view, limhist, limfcst, current_deck_only) -> bool:
-        cache = self._render_cache
-        if not cache:
-            return False
-        col_unchanged = self._get_col_state() == cache.col_state
-        return (
-            col_unchanged
-            and (view, limhist, limfcst, current_deck_only) == cache.arguments  # type: ignore
-            and (not current_deck_only or cache.deck == self._mw.col.decks.current())
-        )
+        self._render_cache.clear()
 
     def _get_css_classes(self, view: HeatmapView) -> List[str]:
         conf = self._config["synced"]

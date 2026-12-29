@@ -149,6 +149,29 @@ def decks_of_note(db, note_id: int) -> List[int]:
     return [row[0] for row in rows]
 
 
+def _casefold_index(db, dids: Set[int]) -> dict[str, list[tuple[int, int]]]:
+    """Keep one deck scope on this collection's DBProxy until a local or external write."""
+    state = db.first("SELECT total_changes(), data_version FROM pragma_data_version")
+    key = (state, frozenset(dids))
+    cached = getattr(db, "_deck_scoped_dupes_index", None)
+    if cached and cached[0] == key:
+        return cached[1]
+
+    placeholders = ",".join("?" for _ in dids)
+    rows = db.all(
+        "SELECT id, mid, substr(flds, 1, instr(flds || char(31), char(31)) - 1)"
+        " FROM notes WHERE id IN"
+        f" (SELECT nid FROM cards WHERE did IN ({placeholders}))",
+        *dids,
+    )
+    index: dict[str, list[tuple[int, int]]] = {}
+    for nid, mid, front in rows:
+        text = strip_for_compare(first_field(front), case_insensitive=True)
+        index.setdefault(text, []).append((nid, mid))
+    db._deck_scoped_dupes_index = (key, index)
+    return index
+
+
 def _dupe_rows(
     db,
     note_id: int,
@@ -166,29 +189,20 @@ def _dupe_rows(
     dids = set(dids)
     if not target.strip() or not dids:
         return []
-    placeholders = ",".join("?" for _ in dids)
-    in_scope = "EXISTS (SELECT 1 FROM cards c" f" WHERE c.nid = n.id AND c.did IN ({placeholders}))"
     if case_insensitive:
-        rows = db.all(
-            "SELECT n.id, n.mid,"
-            " substr(n.flds, 1, instr(n.flds || char(31), char(31)) - 1)"
-            f" FROM notes n WHERE n.id != ? AND {in_scope}",
-            note_id,
-            *dids,
-        )
-    else:
-        rows = db.all(
-            "SELECT n.id, n.mid, n.flds FROM notes n"
-            f" WHERE n.csum = ? AND n.id != ? AND {in_scope}",
-            field_checksum(target),
-            note_id,
-            *dids,
-        )
-    return [
-        (row[0], row[1])
-        for row in rows
-        if strip_for_compare(first_field(row[2]), case_insensitive) == target
-    ]
+        matches = _casefold_index(db, dids).get(target, [])
+        return [(nid, mid) for nid, mid in matches if nid != note_id]
+
+    placeholders = ",".join("?" for _ in dids)
+    rows = db.all(
+        "SELECT n.id, n.mid, n.flds FROM notes n"
+        " WHERE n.csum = ? AND n.id != ? AND EXISTS (SELECT 1 FROM cards c"
+        f" WHERE c.nid = n.id AND c.did IN ({placeholders}))",
+        field_checksum(target),
+        note_id,
+        *dids,
+    )
+    return [(nid, mid) for nid, mid, flds in rows if strip_for_compare(first_field(flds)) == target]
 
 
 def find_deck_dupes(

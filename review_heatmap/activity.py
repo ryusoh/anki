@@ -412,39 +412,76 @@ class ActivityReporter:
         stop: Optional[int] = None,
         current_deck_only: bool = False,
     ) -> List[Sequence[int]]:
-        """[summary]
+        """Count scheduled cards in [start, stop), using the deck/queue/due index."""
+        today = self._today
+        sched_day = self._col.sched.today
+        limits = []
+        args = []
+        for bound, op in ((start, ">="), (stop, "<")):
+            if bound is not None:
+                # Both bounds round up to the next integral due day.
+                limits.append(f"due {op} ?")
+                args.append(sched_day + (bound - today + 86399) // 86400)
 
-        Args:
-            start (Optional[int], optional): [description]. Defaults to None.
-            stop (Optional[int], optional): [description]. Defaults to None.
-
-        Returns:
-            List[List[int]]: [[int, int]]
-        """
-        # start, stop: timestamps in seconds. Set to None for unlimited.
-        # start: inclusive; stop: exclusive
-
-        lim = ""
-        if start is not None:
-            lim += " AND day >= {}".format(start)
-        if stop is not None:
-            lim += " AND day < {}".format(stop)
-        cmd = """
-SELECT
-STRFTIME('%s', 'now', '-{} hours', 'localtime', 'start of day')
-    + (due - ?) * 86400
-AS day, -COUNT(), due -- negative to support heatmap legend
+        where = "".join(f" AND {limit}" for limit in limits)
+        cmd = f"""
+SELECT ? + (due - ?) * 86400, -COUNT(), due
 FROM cards
-WHERE did IN {} AND queue IN (2,3)
-{}
-GROUP BY day ORDER BY day""".format(self._offset, self._did_limit(current_deck_only), lim)
-
-        res: List[Sequence[int]] = self._db.all(cmd, self._col.sched.today)
+WHERE did IN {self._did_limit(current_deck_only)} AND queue IN (2,3) {where}
+GROUP BY due ORDER BY due"""
+        res: List[Sequence[int]] = self._db.all(cmd, today, sched_day, *args)
 
         if isDebuggingOn():
             self.__debug_cards_due(cmd, res)
 
         return [i[:-1] for i in res]
+
+    def _daily_totals(
+        self, start: Optional[int], offset: int, deck_ids: Optional[str]
+    ) -> Optional[List[Sequence[int]]]:
+        """Count by primary-key range, converting local midnight once per day."""
+        first, last = self._db.first(
+            "SELECT (SELECT min(id) FROM revlog), (SELECT max(id) FROM revlog)"
+        )
+        if first is None:
+            return []
+        if start is not None:
+            first = max(first, start * 1000)
+        if first > last:
+            return []
+        if first < 0 or last - first > MAX_FORECAST_DAYS * 86400000:
+            return None
+
+        first_day = daystart_epoch(self._db, first // 1000 - offset)
+        last_day = daystart_epoch(self._db, last // 1000 - offset)
+        if first_day is None or last_day is None:
+            return None
+
+        # Convert each boundary independently. Local days can be 23 or 25 hours.
+        filters = "AND ease >= 1" if self._ignore_rescheduled_entries else ""
+        if deck_ids:
+            filters += f" AND cid IN (SELECT id FROM cards WHERE did IN {deck_ids})"
+        # Anki 25.02.5 clears undo history for SQL starting with WITH.
+        # NOT INDEXED keeps each range on the integer primary key even with a cid filter.
+        cmd = f"""SELECT day,
+    (SELECT count(*) FROM revlog NOT INDEXED
+     WHERE id >= max(?, (stamp + ?) * 1000) AND id < (stop + ?) * 1000 {filters}),
+    CAST(strftime('%s', stamp - 1, 'unixepoch', 'localtime', 'start of day') AS integer) = day - 86400
+    AND CAST(strftime('%s', stamp, 'unixepoch', 'localtime', 'start of day') AS integer) = day
+FROM (
+    WITH RECURSIVE days(day) AS (
+        SELECT ? UNION ALL SELECT day + 86400 FROM days WHERE day <= ?
+    ), bounds AS (
+        SELECT day, CAST(strftime('%s', day, 'unixepoch', 'utc') AS integer) AS stamp
+        FROM days
+    )
+    SELECT day, stamp, lead(stamp) OVER (ORDER BY day) AS stop FROM bounds
+) ORDER BY day"""
+        rows = self._db.all(cmd, first, offset, offset, first_day, last_day)
+        # Missing or repeated local midnights can make the reverse conversion ambiguous.
+        if not all(valid for _, _, valid in rows):
+            return None
+        return [(day, count) for day, count, _ in rows if count]
 
     def _cards_done(
         self,
@@ -458,41 +495,39 @@ GROUP BY day ORDER BY day""".format(self._offset, self._did_limit(current_deck_o
         settings into account. Return as unix timestamps of UTC day start
         (00:00:00 UTC+0 of each day)
 
-        We perform the grouping here instead of passing the raw data on to
-        cal-heatmap because of performance reasons (user revlogs can easily
-        reach >100K entries).
-
-        Grouping-by-day needs to be timezone-aware to assign the recorded
-        timestamps to the correct day. For that reason we include the
-        'localtime' strftime modifier, even though it does come at a
-        performance penalty
-
-        Returns:
-            [[int, int]**]
+        Broad reports use indexed day ranges. Narrow scopes and
+        ambiguous day boundaries use the per-entry localtime conversion.
         """
         offset = self._offset * 3600
+
+        conf = self._config["synced"]
+        deck_ids = None
+        by_day = not conf["limcdel"]
+        if current_deck_only or conf["limdecks"]:
+            deck_ids = self._did_limit(current_deck_only)
+            # For scopes below roughly one sixth of the collection, probing the
+            # card index costs less than testing every review for membership.
+            by_day = self._db.scalar(
+                "SELECT count(*) * 6 >= (SELECT count(*) FROM cards) "
+                f"FROM cards WHERE did IN {deck_ids}"
+            )
+        if by_day:
+            totals = self._daily_totals(start, offset, deck_ids)
+            if totals is not None:
+                return totals
 
         lims = []
         if start is not None:
             lims.append("revlog.id >= {}".format(start * 1000))
-
         if self._ignore_rescheduled_entries:
             lims.append("revlog.ease >= 1")
 
         join_cards = ""
-        if current_deck_only:
-            dids = self.__get_active_deck_ids()
-            lims.append("cards.did IN %s" % ids2str(dids))
+        if deck_ids:
+            lims.append(f"cards.did IN {deck_ids}")
             join_cards = "JOIN cards ON revlog.cid = cards.id"
-        else:
-            excluded_dids = self._config["synced"]["limdecks"]
-            ignore_deleted = self._config["synced"]["limcdel"]
-            if excluded_dids:
-                dids = self._valid_decks(excluded_dids)
-                lims.append("cards.did IN %s" % ids2str(dids))
-                join_cards = "JOIN cards ON revlog.cid = cards.id"
-            elif ignore_deleted:
-                lims.append("revlog.cid IN (SELECT id FROM cards)")
+        elif conf["limcdel"]:
+            lims.append("revlog.cid IN (SELECT id FROM cards)")
 
         lim = "WHERE " + " AND ".join(lims) if lims else ""
 

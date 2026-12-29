@@ -59,3 +59,48 @@ def test_computeValues_None_or_zero(mock_anki_modules):
     tree.computeValues()
     for _name, did_dict in tree.values.items():
         assert 123 not in did_dict
+
+
+def test_deck_aggregates_refresh_after_writes_and_study_day(mock_anki_modules):
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript("""
+            CREATE TABLE cards(id INTEGER PRIMARY KEY, nid, did, queue, due);
+            CREATE TABLE notes(id INTEGER PRIMARY KEY, tags);
+            CREATE TABLE revlog(id INTEGER PRIMARY KEY, cid);
+            CREATE INDEX ix_revlog_cid ON revlog(cid);
+            INSERT INTO notes VALUES (1, ' marked ');
+            INSERT INTO cards VALUES (10, 1, 3, 2, 501), (11, 1, 4, 2, 490);
+            INSERT INTO revlog VALUES (1,10), (2,10), (3,12);
+        """)
+        scans = []
+
+        def all_rows(query):
+            scans.append(query)
+            return conn.execute(query).fetchall()
+
+        db = SimpleNamespace(
+            all=all_rows,
+            list=lambda query: [r[0] for r in all_rows(query)],
+            first=lambda query: conn.execute(query).fetchone(),
+        )
+        mock_anki_modules.col.db = db
+        required = {"review due", "repeated"}
+        for _ in range(2):
+            tree.computeValues(required)
+            assert tree.values["repeated"] == {3: 2}
+            assert tree.values["review due"] == {4: 1}
+            assert tree.NoteIndex(db, required, True).marked_decks == {3, 4}
+        assert len(scans) == 3
+        mock_anki_modules.col.sched.today = 501
+        tree.computeValues(required)
+        assert tree.values["review due"] == {3: 1, 4: 1}
+        conn.execute("UPDATE notes SET tags = ''")
+        conn.execute("UPDATE cards SET did=4 WHERE id=10")
+        conn.execute("INSERT INTO revlog VALUES (4, 11)")
+        tree.computeValues(required)
+        assert tree.values["repeated"] == {4: 3}
+        assert not tree.NoteIndex(db, required, True).marked_decks

@@ -62,6 +62,9 @@ class RoutingDb:
         self.card_dids = list(card_dids)
         self.queries = []
 
+    def first(self, sql):
+        return (0, 1)
+
     def all(self, sql, *params):
         self.queries.append((sql, params))
         if "FROM cards" in sql and "DISTINCT did" in sql:

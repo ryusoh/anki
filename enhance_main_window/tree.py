@@ -14,6 +14,19 @@ from .debug import debug
 values: dict[str, dict] = dict()
 
 
+def _deck_rows(db, slot: str, query: str):
+    """Keep only the latest small result per aggregate on the open collection."""
+    if not hasattr(db, "first"):
+        return db.all(query)
+    # The SQL includes the applicable study day, learning cutoff and column selection.
+    state = db.first("SELECT total_changes(), data_version FROM pragma_data_version")
+    cache = vars(db).setdefault("_enhance_main_window_rows", {})
+    key = (state, query)
+    if slot not in cache or cache[slot][0] != key:
+        cache[slot] = (key, db.all(query))
+    return cache[slot][1]
+
+
 def required_counts(columns) -> set[str]:
     """Expand visible columns, including bar segments, paired values and row styling."""
     # Percentages, empty-deck styling and the review split use these totals.
@@ -91,7 +104,13 @@ def computeValues(required: set[str] | None = None):
                 select_parts.append(f"SUM({expr})")
 
         query = f"SELECT {', '.join(select_parts)} FROM {table} GROUP BY did"
-        results = mw.col.db.all(query)
+        if len(query_list) == 1 and query_list[0][0] == "repeated":
+            # Count each card's contiguous index entries before grouping by deck.
+            query = (
+                "SELECT did, SUM((SELECT COUNT(*) FROM revlog WHERE cid = cards.id)) "
+                "FROM cards GROUP BY did"
+            )
+        results = _deck_rows(mw.col.db, table, query)
         debug(f"""For table {table}: query "{query}".""")
 
         for row in results:
@@ -110,8 +129,10 @@ def computeTime(required: set[str] | None = None):
     times.clear()
     if required is not None and "learning now" not in required:
         return
-    for did, time in mw.col.db.all(
-        f"select did,min(case when queue = {QUEUE_LRN} then due else null end) from cards group by did"
+    for did, time in _deck_rows(
+        mw.col.db,
+        "time",
+        f"select did,min(case when queue = {QUEUE_LRN} then due else null end) from cards group by did",
     ):
         times[did] = time
 
@@ -133,7 +154,7 @@ class NoteIndex:
                     SELECT id FROM notes WHERE tags LIKE '%marked%' AND tags NOT LIKE '%notMain%'
                 )
             """
-            self.marked_decks.update(db.list(query))
+            self.marked_decks.update(row[0] for row in _deck_rows(db, "marked", query))
 
     def _load_counts(self, db):
         for did, nid in db.all("SELECT did, nid FROM cards"):

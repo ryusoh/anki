@@ -140,6 +140,9 @@ class FakeDb:
         self.rows = rows
         self.queries = []
 
+    def first(self, sql):
+        return (0, 1)
+
     def all(self, sql, *params):
         self.queries.append((sql, params))
         return self.rows
@@ -269,7 +272,7 @@ class TestFindDeckDupesCaseInsensitive:
         sql, params = db.queries[0]
         # csum can't prefilter case variants: no checksum param, first field
         # is extracted in SQL and compared in Python
-        assert params == (1, 2)
+        assert params == (2,)
         assert "csum" not in sql
 
     def test_scan_finds_case_variant_cross_notetype(self):
@@ -302,3 +305,39 @@ class TestDupeGroupsCaseInsensitive:
     def test_default_keeps_them_separate(self):
         rows = [(1, 10, "Apple\x1fx"), (2, 10, "apple\x1fy")]
         assert core.dupe_groups(rows) == []
+
+
+def test_casefold_index_refreshes_on_edits_and_moves(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    path = tmp_path / "notes.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript("""
+            CREATE TABLE cards (nid, did);
+            CREATE TABLE notes (id INTEGER PRIMARY KEY, mid, flds);
+            INSERT INTO notes VALUES (1,10,'Straße'), (2,20,'<i>STRASSE</i>'), (3,30,'Tea');
+            INSERT INTO cards VALUES (1,5), (1,5), (2,5), (3,6);
+        """)
+        scans = []
+
+        def all_rows(query, *args):
+            scans.append(query)
+            return conn.execute(query, args).fetchall()
+
+        db = SimpleNamespace(all=all_rows, first=lambda query: conn.execute(query).fetchone())
+        assert core.find_deck_dupe_notes(db, 1, "strasse", [5], True) == {2}
+        assert core.find_deck_dupes(db, 2, "STRASSE", [5], True) == {10}
+        assert core.find_deck_dupes(db, 0, "tea", [5], True) == set()
+        assert len(scans) == 1
+        assert core.find_deck_dupes(db, 0, "tea", [6], True) == {30}
+        conn.execute("UPDATE cards SET did=5 WHERE nid=3")
+        conn.commit()
+        assert core.find_deck_dupes(db, 0, "tea", [6], True) == set()
+        assert core.find_deck_dupes(db, 0, "tea", [5], True) == {30}
+        with closing(sqlite3.connect(path)) as other:
+            other.execute("UPDATE notes SET flds = 'Coffee' WHERE id = 3")
+            other.commit()
+        assert core.find_deck_dupes(db, 0, "coffee", [5], True) == {30}
+        assert core.find_deck_dupes(db, 0, "tea", [5], True) == set()

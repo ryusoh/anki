@@ -31,6 +31,9 @@ worst bugs are silent wrong output, not errors.
 sequence: unicase` under raw `sqlite3.connect` — use
   `tools/query_collection.py` (`connect_snapshot`, which copies WAL sidecars
   and registers `unicase`).
+- **Undo disappears after a report.** Anki 25.02.5 clears undo history when
+  a DBProxy query starts with `WITH`. Put the CTE inside `SELECT … FROM (WITH …)`
+  and verify review → render → undo on a disposable collection.
 - **Live Anki quit/hang bugs:** `AnkiQt.closeEvent` calls `event.ignore()`
   before running `profile_will_close` → `aqt.dialogs.closeAll` →
   `_unloadCollection`; check `backups/` timestamps to see whether teardown
