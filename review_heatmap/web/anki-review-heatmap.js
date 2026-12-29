@@ -3055,6 +3055,21 @@ document.head.appendChild(__vite_style__);
           const first = heatmap.getDomainKeys()[0] / 1000 - 86400;
           const last = heatmap.getNextDomain().getTime() / 1000 + 86400;
           const results = {};
+          if (Array.isArray(timestamps)) {
+            // Each run stores its first UTC day followed by consecutive counts.
+            for (const run of timestamps) {
+              const start = run[0];
+              const offset = Math.max(0, Math.ceil((first - start) / 86400));
+              for (let i = offset; i < run.length - 1; i++) {
+                const timestamp = start + i * 86400;
+                if (timestamp >= last) break;
+                results[timestamp + tzOffsetByTimestamp(timestamp)] =
+                  run[i + 1];
+              }
+            }
+            return results;
+          }
+          // Existing pages can still supply timestamp-keyed activity.
           for (const key in timestamps) {
             const timestamp = parseInt(key, 10);
             if (timestamp < first || timestamp >= last) continue;

@@ -239,7 +239,18 @@ class HeatmapRenderer:
             "cell_shape": cell_shape,
         }
 
-        return HTML_HEATMAP.format(options=json.dumps(options), data=json.dumps(report.activity))
+        # Each run starts with one UTC timestamp followed by consecutive daily counts.
+        runs: List[List[int]] = []
+        next_day = None
+        for timestamp, count in report.activity.items():
+            if timestamp != next_day:
+                runs.append([timestamp])
+            runs[-1].append(count)
+            next_day = timestamp + 86400
+
+        return HTML_HEATMAP.format(
+            options=json.dumps(options), data=json.dumps(runs, separators=(",", ":"))
+        )
 
     def _generate_stats_elm(self, data: ActivityReport, dynamic_legend) -> str:
         dynamic_levels = self._get_dynamic_levels(dynamic_legend)

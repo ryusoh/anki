@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 
 from review_heatmap.renderer import HeatmapView
 
@@ -51,3 +52,13 @@ def test_reopening_collection_with_matching_counters_rebinds_reporter(heatmap):
         assert render(HeatmapView.deckbrowser) != before
     finally:
         other.db.conn.close()
+
+
+def test_render_groups_consecutive_days_without_filling_gaps(heatmap, monkeypatch):
+    activity = {0: 2, 86400: 0, 259200: -1, 345600: -2, 4102444800: -3}
+    report = heatmap.reporter.get_report()._replace(activity=activity)
+    monkeypatch.setattr(heatmap.reporter, "get_report", lambda **kwargs: report)
+    html = heatmap.renderer.render(HeatmapView.deckbrowser)
+    payload = html.split("reviewHeatmap.create(")[1].split(");")[0]
+    assert json.loads(payload) == [[0, 2, 0], [259200, -1, -2], [4102444800, -3]]
+    assert len(payload) < len(json.dumps(activity))
