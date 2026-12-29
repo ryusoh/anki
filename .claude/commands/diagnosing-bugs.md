@@ -25,7 +25,8 @@ worst bugs are silent wrong output, not errors.
 - **`ProcessPoolExecutor` in tests.** Spawned children re-import modules and
   drop mocks; patch it to `ThreadPoolExecutor`.
 - **Bare `coverage`** resolves to the repo-root `coverage/` directory — invoke
-  `python3 -m coverage`.
+  `python3 -m coverage`. Keep test worktrees under `~/dev` because
+  `.coveragerc` excludes `/tmp`, `/var` and `/private/var`.
 - **Offline SQLite on `collection.anki2`** fails with `no such collation
 sequence: unicase` under raw `sqlite3.connect` — use
   `tools/query_collection.py` (`connect_snapshot`, which copies WAL sidecars
@@ -34,7 +35,7 @@ sequence: unicase` under raw `sqlite3.connect` — use
   before running `profile_will_close` → `aqt.dialogs.closeAll` →
   `_unloadCollection`; check `backups/` timestamps to see whether teardown
   reached `_unloadCollection`, and capture live stacks with
-  `sample "$(pgrep -x anki)" 2` or stderr from launching
+  `/usr/bin/sample "$(pgrep -x anki)" 2` or stderr from launching
   `/Applications/Anki.app/Contents/MacOS/anki` in Terminal.
 
 ## Phase 1 — Build a red-capable loop (most of the effort goes here)
