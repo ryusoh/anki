@@ -107,3 +107,31 @@ def test_repeated_clicks_only_apply_the_latest_queued_refresh(toolbar):
     second.args[1]()
     assert addon.label() == "new"
     tip.assert_called_once()
+
+
+def test_restart_notice_only_repeats_for_a_new_change(toolbar, tmp_path):
+    hooks, mw, addon, tip = toolbar
+    path = tmp_path / "demo_sync/__init__.py"
+    context = SimpleNamespace(toolbar=mw.toolbar)
+
+    def click():
+        hooks.webview_did_receive_js_message[0]((False, None), "sync", context)
+        mw.progress.single_shot.call_args.args[1]()
+
+    path.write_text("def label(arg): return arg")
+    click()
+    click()
+    tip.assert_called_once()
+    assert "demo_sync" in tip.call_args.args[0]
+    assert "次回の Anki 起動時に反映" in tip.call_args.args[0]
+    assert addon.label() == "old"
+    path.write_text("def label(arg): return str(arg)")
+    click()
+    assert tip.call_count == 2
+    path.write_text("def label(): return 'fixed'")
+    click()
+    assert addon.label() == "fixed"
+    assert tip.call_count == 3
+    path.write_text("def label(arg): return str(arg)")
+    click()
+    assert tip.call_count == 4

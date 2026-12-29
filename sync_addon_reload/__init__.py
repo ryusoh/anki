@@ -29,7 +29,7 @@ def _notify(result: Result) -> None:
     lines = []
     for label, names in (
         ("再読み込みしました", result.updated),
-        ("Anki の再起動が必要です", result.restart),
+        ("次回の Anki 起動時に反映", result.restart),
         ("再読み込みに失敗しました", result.failed),
     ):
         if names:
