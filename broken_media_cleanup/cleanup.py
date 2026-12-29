@@ -30,6 +30,7 @@ class Scan:
     skipped: int = 0
     missing: set[str] = field(default_factory=set)
     unused: set[str] = field(default_factory=set)
+    duplicates: dict[str, str] = field(default_factory=dict)
     notes: int = 0
     changes: Any = None
 

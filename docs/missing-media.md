@@ -25,6 +25,12 @@ also moves unreferenced media older than 24 hours to Anki's trash. Disable
 cleanup and restore the trash from **Tools → Check Media**. Undo restores
 note edits only.
 
+If a filename changed, check the cleanup report for an old-to-new filename
+mapping. With `deduplicate_media` enabled, the add-on redirects references
+to the most frequently referenced byte-identical copy before trashing the
+others. To reverse this, disable automatic cleanup, undo the note update
+immediately and restore the files from **Tools → Check Media**.
+
 To list every referenced-but-missing file (read-only, run from repo root):
 
 ```bash
