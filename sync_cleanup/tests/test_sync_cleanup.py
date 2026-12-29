@@ -243,3 +243,101 @@ def test_new_sync_cancels_a_delayed_answer_restore(reviewing):
     hooks.sync_will_start[0]()
     restore()
     reviewer._showAnswer.assert_not_called()
+
+
+@pytest.fixture
+def chromium(session, monkeypatch):
+    hooks, mw = session
+    qt = Mock()
+    monkeypatch.setattr(aqt, "qt", qt)
+    page = mw.web.page.return_value
+    page.isLoading.return_value = False
+    page.devToolsPage.return_value = None
+    mw.web.isVisible.return_value = True
+    hooks.profile_did_open[0]()
+    return hooks, mw, qt, page
+
+
+def test_manual_sync_collects_only_the_main_renderer_after_reset(chromium):
+    hooks, mw, qt, page = chromium
+    sync(hooks)
+    page.setDevToolsPage.assert_not_called()
+    mw.progress.single_shot.call_args.args[1]()
+
+    tools = qt.QWebEnginePage.return_value
+    page.setDevToolsPage.assert_called_once_with(tools)
+    script = qt.QWebEngineScript.return_value
+    tools.scripts().insert.assert_called_once_with(script)
+    assert "HeapProfiler.collectGarbage" in script.setSourceCode.call_args.args[0]
+    page.runJavaScript.assert_not_called()
+    page.scripts.assert_not_called()
+    page.profile.assert_not_called()
+    mw.web.reload.assert_not_called()
+    mw.garbage_collect_now.assert_called_once_with()
+    assert not mw.editor.mock_calls
+
+    page.devToolsPage.return_value = tools
+    tools.windowCloseRequested.connect.call_args.args[0]()
+    page.setDevToolsPage.assert_called_with(None)
+    tools.deleteLater.assert_called_once_with()
+
+
+@pytest.mark.parametrize("reason", ["hidden", "loading", "inspected", "other_state"])
+def test_chromium_skips_busy_or_unrelated_pages(chromium, reason):
+    hooks, mw, qt, page = chromium
+    if reason == "hidden":
+        mw.web.isVisible.return_value = False
+    elif reason == "loading":
+        page.isLoading.return_value = True
+    elif reason == "inspected":
+        page.devToolsPage.return_value = Mock()
+    else:
+        mw.state = "resetRequired"
+
+    sync(hooks)
+    mw.progress.single_shot.call_args.args[1]()
+    qt.QWebEnginePage.assert_not_called()
+    page.setDevToolsPage.assert_not_called()
+    mw.garbage_collect_now.assert_called_once_with()
+
+
+@pytest.mark.parametrize("end", ["profile_will_close", "sync_will_start", "timeout"])
+def test_chromium_releases_only_its_own_helper(chromium, end):
+    hooks, mw, qt, page = chromium
+    sync(hooks)
+    mw.progress.single_shot.call_args.args[1]()
+    tools = qt.QWebEnginePage.return_value
+    timeout = qt.QTimer.singleShot.call_args.args[1]
+    page.devToolsPage.return_value = Mock()  # A separate inspector took over.
+    if end == "timeout":
+        timeout()
+    else:
+        getattr(hooks, end)[0]()
+    timeout()
+    tools.windowCloseRequested.connect.call_args.args[0]()
+    tools.deleteLater.assert_called_once_with()
+    page.setDevToolsPage.assert_called_once_with(tools)
+
+
+def test_chromium_old_timeout_cannot_detach_a_new_helper(chromium):
+    hooks, mw, qt, page = chromium
+    sync(hooks)
+    mw.progress.single_shot.call_args.args[1]()
+    old_timeout = qt.QTimer.singleShot.call_args.args[1]
+    second = qt.QWebEnginePage.return_value = Mock()
+    sync(hooks)
+    mw.progress.single_shot.call_args.args[1]()
+    old_timeout()
+    second.deleteLater.assert_not_called()
+    page.devToolsPage.side_effect = RuntimeError("target destroyed")
+    qt.QTimer.singleShot.call_args.args[1]()
+    second.deleteLater.assert_called_once_with()
+
+
+def test_chromium_setup_failure_still_disposes_temporary_page(chromium):
+    hooks, mw, qt, page = chromium
+    page.setDevToolsPage.side_effect = RuntimeError("page removed")
+    sync(hooks)
+    mw.progress.single_shot.call_args.args[1]()
+    qt.QWebEnginePage.return_value.deleteLater.assert_called_once_with()
+    mw.garbage_collect_now.assert_called_once_with()
