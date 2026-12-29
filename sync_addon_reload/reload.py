@@ -9,6 +9,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from .media import CleanupBusy, parser_changed, refresh_media
 from .patch import PackagePatch, RestartRequired
 from .self_update import upgrade
 
@@ -27,6 +28,7 @@ class Result:
     updated: list[str] = field(default_factory=list)
     restart: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
+    busy: list[str] = field(default_factory=list)
 
 
 def _loaded(manager: Any) -> dict[str, dict[Path, ModuleType]]:
@@ -89,6 +91,9 @@ class ReloadSession:
             elif self._refresh(name, modules, sources):
                 result.updated.append(name)
             active._warned.pop(name, None)
+        except CleanupBusy:
+            # Self-update can hand us the previous engine's Result object.
+            result.busy = [name]
         except RestartRequired:
             # A pending update must still be retried on the next manual Sync.
             pending = {p: data for p, data in sources.items() if self.sources.get(p) != data}
@@ -103,6 +108,10 @@ class ReloadSession:
     def _refresh(
         self, name: str, modules: dict[Path, ModuleType], sources: dict[Path, bytes]
     ) -> bool:
+        if name == "broken_media_cleanup" and parser_changed(self.sources, sources):
+            refresh_media(sys.modules[name], modules, self.sources, sources)
+            self.sources.update(sources)
+            return True
         patch = PackagePatch(sys.modules[name])
         script = None
         for path, source in sources.items():
