@@ -16,6 +16,7 @@ from aqt import gui_hooks, operations  # type: ignore
 from aqt.utils import showText, tooltip, tr  # type: ignore
 
 from .cleanup import Scan, scan
+from .duplicates import DuplicatePlan
 from .missing_media import find_missing
 from .notes import clean_collection
 from .unused_media import Unused, find_unused
@@ -143,6 +144,7 @@ class Cleanup:
             and (
                 _enabled("remove_references", "remove_missing_references")
                 or (paired and _enabled("trash_unused_media"))
+                or (paired and _enabled("remove_references", "deduplicate_media"))
             )
         ):
             self.confirmed = Confirmation(synced, int(time.time()), paired)
@@ -221,7 +223,8 @@ class Cleanup:
             synced_at = confirmed.synced_at
             missing_enabled = _enabled("remove_references", "remove_missing_references")
             unused_enabled = confirmed.paired and _enabled("trash_unused_media")
-            if not missing_enabled and not unused_enabled:
+            deduplicate = confirmed.paired and _enabled("remove_references", "deduplicate_media")
+            if not missing_enabled and not unused_enabled and not deduplicate:
                 apply(files, Inventory({}), 0)
                 return
 
@@ -229,8 +232,10 @@ class Cleanup:
                 inventory = Inventory({})
                 if missing_enabled:
                     inventory.missing = find_missing(col, folder, stop, synced_at=synced_at)
-                if unused_enabled:
-                    inventory.unused = find_unused(col, folder, stop, synced_at=synced_at)
+                if unused_enabled or deduplicate:
+                    inventory.unused = find_unused(
+                        col, folder, stop, synced_at=synced_at, deduplicate=deduplicate
+                    )
                 return inventory
 
             def discovered(done: Future[Inventory]) -> None:
@@ -243,15 +248,22 @@ class Cleanup:
                     return
                 if not _enabled("remove_references", "remove_missing_references"):
                     inventory.missing.clear()
-                if not _enabled("trash_unused_media"):
-                    inventory.unused = None
+                if inventory.unused:
+                    if not unused_enabled or not _enabled("trash_unused_media"):
+                        inventory.unused.files.clear()
+                    if not _enabled("remove_references", "deduplicate_media"):
+                        inventory.unused.duplicate_plan = DuplicatePlan()
                 apply(files, inventory, synced_at)
 
             mw.taskman.run_in_background(discover, discovered)
 
         def apply(files: Scan, inventory: Inventory, synced_at: int) -> None:
             unused = inventory.unused
-            if not files.files and not inventory.missing and not (unused and unused.files):
+            if (
+                not files.files
+                and not inventory.missing
+                and not (unused and (unused.files or unused.duplicate_plan.redirects))
+            ):
                 if unused:
                     files.skipped += unused.skipped
                 finished(files)
@@ -286,23 +298,26 @@ class Cleanup:
         summary = f"破損メディア {len(result.files)} 件をゴミ箱に移動しました。"
         if result.unused:
             summary += f"\n未使用メディア {len(result.unused)} 件をゴミ箱に移動しました。"
+        if result.duplicates:
+            summary += f"\n重複メディア {len(result.duplicates)} 件をゴミ箱に移動しました。"
         if result.missing:
             summary += f"\n見つからないファイル {len(result.missing)} 件の参照を整理しました。"
         if result.notes:
-            summary += (
-                f"\nノート {result.notes} 件から参照を削除しました。「元に戻す」で復元できます。"
-            )
+            summary += f"\nノート {result.notes} 件のメディア参照を更新しました。「元に戻す」で復元できます。"
         if result.skipped:
             summary += f"\n{result.skipped} 件をスキップしました。"
         report = summary
-        if result.files or result.unused or result.missing:
+        if result.files or result.unused or result.missing or result.duplicates:
             rows = [f"{name} （{reason}）" for name, (_, reason) in sorted(result.files.items())]
             rows.extend(f"{name} （未使用）" for name in sorted(result.unused))
+            rows.extend(
+                f"{old} → {keep} （重複）" for old, keep in sorted(result.duplicates.items())
+            )
             rows.extend(f"{name} （同期後も見つからず）" for name in sorted(result.missing))
             report = "\n\n".join([summary, "\n".join(rows)])
-            if result.files or result.unused:
+            if result.files or result.unused or result.duplicates:
                 report += "\n\n" + _RESTORE
-        changed = result.files or result.unused or result.missing or result.skipped
+        changed = result.files or result.unused or result.missing or result.notes or result.skipped
         if changed:
             self.last = report
         if self.manual:

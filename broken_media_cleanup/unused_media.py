@@ -6,7 +6,7 @@ import os
 import re
 import stat
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
 from threading import Event
@@ -15,6 +15,7 @@ from unicodedata import normalize
 from urllib.parse import unquote
 
 from .cleanup import Scan, is_media_name
+from .duplicates import DuplicateFinder, DuplicatePlan
 
 _GRACE = 24 * 60 * 60
 _BATCH = 2000
@@ -26,6 +27,7 @@ _DYNAMIC = re.compile(r"""}}[^<>\s{}"'/]*(\.[a-z0-9]{3,4})\b""", re.IGNORECASE)
 @dataclass
 class Unused(Scan):
     collection_mod: int = 0
+    duplicate_plan: DuplicatePlan = field(default_factory=DuplicatePlan)
 
 
 def _key(value: str) -> str:
@@ -48,6 +50,7 @@ class _Candidates:
     def __init__(self, names: list[str]) -> None:
         self.remaining = {_key(name) for name in names}
         self.dynamic_extensions: set[str] = set()
+        self.tracked: set[str] = set()
         # Index by the end of the stem so a space or punctuation inside a name
         # needs no special parsing. A partial match only retains an extra file.
         self.lengths: dict[str, set[tuple[int, int]]] = defaultdict(set)
@@ -58,13 +61,15 @@ class _Candidates:
             self.widths.add(len(suffix))
             self.lengths[suffix].add((len(stem), len(extension)))
 
-    def protect(self, text: str) -> None:
+    def protect(self, text: str) -> set[str]:
+        self.matches: set[str] = set()
         if "." not in text and "%" not in text and "&" not in text and "\\" not in text:
-            return
+            return self.matches
         self._protect_urls(text)
         html = unescape(text)
         if html != text:
             self._protect_urls(html)
+        return self.matches
 
     def _protect_urls(self, text: str) -> None:
         self._match(text)
@@ -88,30 +93,42 @@ class _Candidates:
             for width in self.widths:
                 suffix = text[max(0, dot - width) : dot]
                 for before, after in self.lengths.get(suffix, ()):
-                    self.remaining.discard(text[max(0, dot - before) : dot + after])
+                    key = text[max(0, dot - before) : dot + after]
+                    self.remaining.discard(key)
+                    if key in self.tracked:
+                        self.matches.add(key)
 
 
-def _protect_references(col: Any, candidates: _Candidates, stop: Event) -> None:
+def _protect_templates(col: Any, candidates: _Candidates) -> None:
     for model in col.models.all():
         candidates.protect_template(model["css"])
         for template in model["tmpls"]:
             for key in ("qfmt", "afmt", "bqfmt", "bafmt"):
                 candidates.protect_template(template.get(key) or "")
+
+
+def _protect_references(
+    col: Any, candidates: _Candidates, stop: Event, finder: DuplicateFinder | None
+) -> None:
     first = -(2**63)
-    while candidates.remaining and not stop.is_set():
+    while (candidates.remaining or candidates.tracked) and not stop.is_set():
         rows = col.db.all(
             "select id, flds from notes where id >= ? order by id limit ?", first, _BATCH
         )
-        for _, fields in rows:
+        for nid, fields in rows:
             if stop.is_set():
                 return
-            candidates.protect(fields)
+            matches = candidates.protect(fields)
+            if matches and finder:
+                finder.observe(nid, fields, matches, candidates.protect)
         if len(rows) < _BATCH or rows[-1][0] == 2**63 - 1:
             return
         first = rows[-1][0] + 1
 
 
-def find_unused(col: Any, folder: Path, stop: Event, *, synced_at: int) -> Unused:
+def find_unused(
+    col: Any, folder: Path, stop: Event, *, synced_at: int, deduplicate: bool = False
+) -> Unused:
     result = Unused(folder, synced_at - _GRACE)
     if stop.is_set() or not stat.S_ISDIR(folder.lstat().st_mode):
         return result
@@ -136,7 +153,14 @@ def find_unused(col: Any, folder: Path, stop: Event, *, synced_at: int) -> Unuse
             candidates.protect(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError):
             return result
-    _protect_references(col, candidates, stop)
+    _protect_templates(col, candidates)
+    finder = None
+    if deduplicate:
+        finder = DuplicateFinder(folder, candidates.remaining, candidates.dynamic_extensions)
+        candidates.tracked = set(finder.names)
+    _protect_references(col, candidates, stop, finder)
+    if finder and not stop.is_set():
+        result.duplicate_plan = finder.finish(result.cutoff, stop)
     for name in names:
         if stop.is_set():
             return Unused(folder, result.cutoff)

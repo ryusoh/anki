@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from threading import Event
 from typing import Any
 from unicodedata import normalize
@@ -9,8 +10,9 @@ from unicodedata import normalize
 from anki import errors  # type: ignore
 
 from .cleanup import Scan, move_to_trash
+from .duplicates import DuplicatePlan
 from .missing_media import absent
-from .references import remove_references
+from .references import redirect_references, remove_references
 from .unused_media import Unused
 
 # Encoded filenames can differ from every literal spelling on disk.
@@ -52,16 +54,24 @@ def clean_collection(
     # file was skipped or arrived between discovery and the collection operation.
     damaged = set(files.files)
     missing = missing or {}
+    copies = DuplicatePlan()
+    if (
+        remove_refs
+        and unused
+        and unused.duplicate_plan.redirects
+        and col.mod == unused.collection_mod
+    ):
+        copies = unused.duplicate_plan
     planned = []
     if remove_refs:
-        for nid in sorted(_candidate_ids(col, files, stop) | missing.keys()):
+        for nid in sorted(_candidate_ids(col, files, stop) | missing.keys() | copies.notes.keys()):
             if stop.is_set():
                 break
             try:
                 note = col.get_note(nid)
             except errors.NotFoundError:
                 # A note can be deleted between discovery and this collection operation.
-                if nid in missing:
+                if nid in missing or nid in copies.notes:
                     continue
                 raise
             candidates = missing[nid] if nid in missing and note.mod < synced_at else set()
@@ -72,10 +82,11 @@ def clean_collection(
             }
             names = damaged | lost
             fields = [remove_references(field, names) for field in note.fields]
-            if fields != note.fields:
-                planned.append((note, fields, lost))
+            if fields != note.fields or nid in copies.notes:
+                planned.append((nid, note, fields, lost))
 
     result = move_to_trash(files, col.media.trash_files, stop)
+    redirects = {}
     if unused is not None and not stop.is_set():
         for name in damaged:
             unused.files.pop(name, None)
@@ -83,16 +94,26 @@ def clean_collection(
             trashed = move_to_trash(unused, col.media.trash_files, stop)
             result.unused = set(trashed.files)
             result.skipped += trashed.skipped
+            redirects = copies.verified(files.folder, damaged | unused.files.keys())
     if not planned or stop.is_set():
         return result
 
     moved = set(result.files)
     changed = []
     removed = set()
-    for note, fields, lost in planned:
+    saved = {}
+    redirected: Counter[str] = Counter()
+    for nid, note, fields, lost in planned:
         still_missing = {name for name in lost if absent(files.folder, name)}
         if moved != damaged or lost != still_missing:
             fields = [remove_references(field, moved | still_missing) for field in note.fields]
+        if redirects and nid in copies.notes:
+            targets = {name: redirects[name] for name in copies.notes[nid] if name in redirects}
+            if targets and note.mod < synced_at:
+                for idx, text in enumerate(fields):
+                    fields[idx], counts = redirect_references(text, targets)
+                    redirected.update(counts)
+                saved[nid] = fields
         if fields != note.fields:
             note.fields[:] = fields
             removed.update(still_missing)
@@ -101,4 +122,12 @@ def clean_collection(
         result.changes = col.update_notes(changed)
         result.notes = len(changed)
         result.missing = removed
+        if redirects:
+            expected: Counter[str] = Counter()
+            for counts in copies.notes.values():
+                expected.update(counts)
+            complete = {
+                name: keep for name, keep in redirects.items() if redirected[name] == expected[name]
+            }
+            copies.trash_saved(col, result, stop, complete, saved)
     return result

@@ -62,3 +62,35 @@ def test_media_forms(original, name, expected):
 )
 def test_unrelated_markup_and_partial_names_stay_byte_identical(original):
     assert remove_references(original, {"pic.jpg", "bad.mp3"}) == original
+
+
+def test_redirect_only_local_media_values_and_preserve_surrounding_html():
+    from broken_media_cleanup.references import redirect_references
+
+    field = (
+        '<div title="[sound:old.mp3]">[sound:old.mp3][sound:old.mp3] &nbsp;'
+        '<IMG alt="old one.png" SRC = \'old%20one.png\'>'
+        '<video poster="old one.png"><source src=old.mp3></video>'
+        '<object data="old.mp3">fallback</object>'
+        '<a href="old.mp3">old.mp3</a><img src="https://site/old.mp3"></div>'
+    )
+    result, counts = redirect_references(
+        field, {"old.mp3": "a & b.mp3", "old one.png": "new pic.png"}
+    )
+    assert result == (
+        '<div title="[sound:old.mp3]">[sound:a &amp; b.mp3][sound:a &amp; b.mp3] &nbsp;'
+        '<IMG alt="old one.png" SRC = \'new%20pic.png\'>'
+        '<video poster="new%20pic.png"><source src=a%20%26%20b.mp3></video>'
+        '<object data="a%20%26%20b.mp3">fallback</object>'
+        '<a href="old.mp3">old.mp3</a><img src="https://site/old.mp3"></div>'
+    )
+    assert counts == {"old.mp3": 4, "old one.png": 2}
+
+
+def test_redirect_handles_unicode_normalization_entities_and_ambiguous_markup():
+    from broken_media_cleanup.references import redirect_references
+
+    field = '[sound:a &amp; b.mp3]<img src="か\u3099.png"><img src="が.png" src="a.png">'
+    result, counts = redirect_references(field, {"a & b.mp3": "新.mp3", "が.png": "keep.png"})
+    assert result == '[sound:新.mp3]<img src="keep.png"><img src="が.png" src="a.png">'
+    assert counts == {"a & b.mp3": 1, "が.png": 1}

@@ -545,3 +545,52 @@ def test_revalidate_unused_candidates_before_trashing(unused, change):
     drain()
     mw.col.media.trash_files.assert_not_called()
     assert (folder / "orphan.jpg").exists()
+
+
+@pytest.mark.parametrize(
+    "case", ["paired", "periodic", "failed", "off", "edits_off", "interrupted"]
+)
+def test_duplicates_need_paired_success_and_permission_to_edit_notes(unused, case):
+    import sqlite3
+    from contextlib import closing
+
+    cleanup, mw, queue, drain = unused
+    config = {"automatic": True, "trash_unused_media": False, "remove_missing_references": False}
+    if case == "off":
+        config["deduplicate_media"] = False
+    if case == "edits_off":
+        config["remove_references"] = False
+    mw.addonManager.getConfig.return_value = config
+    folder = addon.Path(mw.col.media.dir())
+    (folder / "a.mp3").write_bytes(b"recording")
+    with closing(sqlite3.connect(folder.parent / "collection.media.db2")) as db:
+        db.execute("create table media(fname text primary key, csum text)")
+        db.executemany("insert into media values(?, 'pair')", [("used.mp3",), ("a.mp3",)])
+        db.commit()
+    mw.col.db.all.return_value = [
+        (91, "word\x1f[sound:used.mp3]"),
+        (92, "[sound:a.mp3][sound:a.mp3]"),
+    ]
+    mw.col.get_note.return_value.fields = ["word", "[sound:used.mp3]"]
+    if case != "periodic":
+        cleanup.sync_started()
+    finish_media(cleanup, mw)
+    if case != "periodic":
+        cleanup.sync_finished()
+    cleanup.media_progress("中止" if case == "failed" else "同期が完了しました")
+    if case == "interrupted":
+        while queue and not mw.col.db.all.called:
+            queue.pop(0)()
+        cleanup.sync_started()
+    drain()
+    if case == "paired":
+        mw.col.update_notes.assert_called_once()
+        mw.col.media.trash_files.assert_called_once_with(["used.mp3"])
+        assert mw.col.get_note.return_value.fields == ["word", "[sound:a.mp3]"]
+        cleanup.show_last()
+        report = addon.showText.call_args.args[0]
+        assert "重複" in report and "used.mp3" in report and "a.mp3" in report
+        assert (folder / "orphan.jpg").exists()
+    else:
+        mw.col.update_notes.assert_not_called()
+        mw.col.media.trash_files.assert_not_called()
