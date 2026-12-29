@@ -10,6 +10,7 @@ from types import ModuleType
 from typing import Any
 
 from .media import CleanupBusy, parser_changed, refresh_media
+from .overrides import Installed, Key
 from .patch import PackagePatch, RestartRequired
 from .self_update import upgrade
 
@@ -57,6 +58,7 @@ def _loaded(manager: Any) -> dict[str, dict[Path, ModuleType]]:
 class ReloadSession:
     def __init__(self, manager: Any) -> None:
         self.sources: dict[Path, bytes] = {}
+        self.installed: dict[Key, Installed] = {}
         self._warned: dict[str, dict[Path, bytes]] = {}
         for modules in _loaded(manager).values():
             for path in modules:
@@ -112,7 +114,7 @@ class ReloadSession:
             refresh_media(sys.modules[name], modules, self.sources, sources)
             self.sources.update(sources)
             return True
-        patch = PackagePatch(sys.modules[name])
+        patch = PackagePatch(sys.modules[name], self.installed)
         script = None
         for path, source in sources.items():
             module = modules[path]

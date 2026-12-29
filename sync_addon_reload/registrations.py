@@ -1,4 +1,4 @@
-"""Validate direct Anki hook additions without replaying add-on startup."""
+"""Reconcile direct Anki hook registrations without replaying add-on startup."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import inspect
 import sys
 from dataclasses import dataclass
 from types import CodeType, FrameType, FunctionType, MethodType, ModuleType
-from typing import Any
+from typing import Any, Iterator
 
 from .state import RestartRequired, plain_class
 
@@ -27,9 +27,12 @@ class Hook:
     target: ast.Attribute
     callback: ast.expr
     later: list[ast.stmt]
+    removing: bool = False
 
     @classmethod
-    def parse(cls, module: ModuleType, node: ast.stmt, later: list[ast.stmt]) -> Hook:
+    def parse(
+        cls, module: ModuleType, node: ast.stmt, later: list[ast.stmt], removing: bool
+    ) -> Hook:
         if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.Call):
             raise RestartRequired
         call = node.value
@@ -41,7 +44,7 @@ class Hook:
             or call.keywords
         ):
             raise RestartRequired
-        return cls(module, call.func.value, call.args[0], later)
+        return cls(module, call.func.value, call.args[0], later, removing)
 
     def _precedes_registered_callback(self, hook: Any) -> bool:
         # Earlier registrations used the live bindings. Different names can
@@ -66,7 +69,7 @@ class Hook:
         if (
             self.target.attr == "main_window_did_init"
             or type(getattr(hook, "_hooks", None)) is not list
-            or _dispatching(hook)
+            or executing(hook.__call__)
             or self._precedes_registered_callback(hook)
         ):
             raise RestartRequired
@@ -89,9 +92,9 @@ class Hook:
         return MethodType(method, instance)
 
 
-def _dispatching(hook: Any) -> bool:
-    # Each generated Anki hook has its own __call__ loop over the mutable list.
-    code = getattr(hook.__call__, "__code__", None)
+def executing(function: Any) -> bool:
+    """Also detect generated Anki hook loops running in another thread."""
+    code = getattr(function, "__code__", None)
     for current in sys._current_frames().values():
         frame: FrameType | None = current
         while frame is not None:
@@ -101,11 +104,19 @@ def _dispatching(hook: Any) -> bool:
     return False
 
 
-def added_hooks(module: ModuleType, before: ast.Module, after: ast.Module) -> list[Hook]:
-    """Every earlier startup statement must remain, in order."""
-    previous = [ast.dump(node) for node in before.body]
+def startup_changes(
+    before: ast.Module, after: ast.Module
+) -> Iterator[tuple[ast.stmt, list[ast.stmt], bool]]:
+    """Keep the relative order of all surviving startup statements."""
+    current = {ast.dump(node) for node in after.body}
+    remaining = []
+    for node in before.body:
+        if ast.dump(node) in current:
+            remaining.append(node)
+        else:
+            yield node, [], True
+    previous = [ast.dump(node) for node in remaining]
     kept: list[ast.stmt] = []
-    pending = []
     for node in after.body:
         statement = ast.dump(node)
         if len(kept) < len(previous) and statement == previous[len(kept)]:
@@ -113,11 +124,10 @@ def added_hooks(module: ModuleType, before: ast.Module, after: ast.Module) -> li
             continue
         if statement in previous:
             raise RestartRequired
-        pending.append(Hook.parse(module, node, before.body[len(kept) :]))
+        yield node, remaining[len(kept) :], False
     if len(kept) != len(previous):
         raise RestartRequired
     after.body = kept
-    return pending
 
 
 def _identity(callback: Any) -> tuple[int, int]:
@@ -135,29 +145,64 @@ def register(
     pending = []
     seen = set()
     for spec in hooks:
-        scope = {
-            **vars(spec.module),
-            **{k: v for (m, k), v in bindings.items() if m is spec.module},
-        }
+        scope = vars(spec.module).copy()
+        if not spec.removing:
+            scope.update({k: v for (m, k), v in bindings.items() if m is spec.module})
         hook, callback = spec.resolve(scope)
         function = callback.__func__ if isinstance(callback, MethodType) else callback
         if not isinstance(function, FunctionType) or function.__globals__ is not vars(spec.module):
             raise RestartRequired
-        _check_call(hook, callback, function, codes.get(function), defaults.get(function))
         identity = _identity(callback)
         key = (id(hook._hooks), identity)
-        if key in seen or any(_identity(item) == identity for item in hook._hooks):
+        matches = [item for item in hook._hooks if _identity(item) == identity]
+        if key in seen or len(matches) != (1 if spec.removing else 0):
             raise RestartRequired
+        if spec.removing:
+            if isinstance(spec.callback, ast.Name) and function.__qualname__ != spec.callback.id:
+                raise RestartRequired
+            callback = matches[0]
+        else:
+            _check_call(hook, callback, function, codes.get(function), defaults.get(function))
         seen.add(key)
-        pending.append((hook, callback))
-    snapshots = [(hook._hooks, hook._hooks.copy()) for hook, _ in pending]
+        pending.append((hook, callback, spec.removing))
+    _apply_hooks(pending)
+
+
+def _apply_hooks(pending: list[tuple[Any, Any, bool]]) -> None:
+    snapshots = [(hook._hooks, hook._hooks.copy()) for hook, _, _ in pending]
     try:
-        for hook, callback in pending:
-            hook.append(callback)
+        for hook, callback, removing in pending:
+            if removing:
+                # List.remove compares unrelated callbacks using arbitrary __eq__.
+                items = hook._hooks
+                (index,) = [i for i, item in enumerate(items) if item is callback]
+                del items[index]
+            else:
+                hook.append(callback)
     except BaseException:
         for callbacks, original in snapshots:
             callbacks[:] = original
         raise
+
+
+def staged_signature(
+    function: FunctionType,
+    code: CodeType | None,
+    defaults: tuple[tuple[Any, ...], dict[str, Any]] | None,
+) -> inspect.Signature:
+    if defaults is None:
+        defaults = (function.__defaults__ or (), function.__kwdefaults__ or {})
+    candidate = FunctionType(
+        code or function.__code__, function.__globals__, None, defaults[0], function.__closure__
+    )
+    candidate.__kwdefaults__ = defaults[1]
+    if (
+        inspect.isgeneratorfunction(candidate)
+        or inspect.iscoroutinefunction(candidate)
+        or inspect.isasyncgenfunction(candidate)
+    ):
+        raise RestartRequired
+    return inspect.signature(candidate)
 
 
 def _check_call(
@@ -171,16 +216,8 @@ def _check_call(
     args = inspect.signature(hook.__call__).parameters.values()
     if any(p.kind not in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in args):
         raise RestartRequired
-    if defaults is None:
-        defaults = (function.__defaults__ or (), function.__kwdefaults__ or {})
-    candidate = FunctionType(
-        code or function.__code__, function.__globals__, None, defaults[0], function.__closure__
-    )
-    candidate.__kwdefaults__ = defaults[1]
-    if inspect.isgeneratorfunction(candidate) or inspect.iscoroutinefunction(candidate):
-        raise RestartRequired
     try:
-        inspect.signature(candidate).bind(
+        staged_signature(function, code, defaults).bind(
             *([None] * (len(args) + isinstance(callback, MethodType)))
         )
     except TypeError:

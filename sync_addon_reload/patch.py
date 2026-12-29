@@ -15,9 +15,10 @@ from pathlib import Path
 from types import CodeType, FunctionType, ModuleType
 from typing import Any
 
+from .overrides import Installed, Key, override_methods
 from .record_calls import check_callers
 from .records import Record, complete_records, has_record_methods, prepare_records, switch_parents
-from .registrations import Hook, added_hooks, register
+from .registrations import Hook, register, startup_changes
 from .signatures import check_signature, default_expressions, live_defaults
 from .state import (
     Factory,
@@ -31,7 +32,6 @@ from .state import (
 
 _REMOVED = object()
 _INITIALIZERS = {"__new__", "__init__", "__post_init__", "__init_subclass__"}
-Key = tuple[ModuleType, str]
 
 
 @dataclass(frozen=True)
@@ -125,20 +125,49 @@ class Layout:
             previous = Import(source, submodules=(*previous.submodules, alias.name))
         self.imports[name] = previous
 
-    def collect_constant(self, node: ast.stmt) -> bool:
+    def _state_value(self, module: ModuleType, name: str, value: ast.expr) -> ast.expr:
+        occupied = vars(module).keys() | self.imports.keys() | self.functions.keys()
+        if (
+            name.startswith("__")
+            or name in occupied
+            or name in vars(module).get("__annotations__", {})
+            or name in vars(builtins)
+            or name in self.constants
+        ):
+            raise RestartRequired
+        if not isinstance(value, ast.Call):
+            if any(isinstance(n, ast.Call) for n in ast.walk(value)):
+                raise RestartRequired
+            return value
+
+        # Empty builtins can be initialized without calling add-on code.
+        empty = {"list": "[]", "dict": "{}", "tuple": "()", "set": "set()"}
+        if not isinstance(value.func, ast.Name) or value.args or value.keywords:
+            raise RestartRequired
+        factory = value.func.id
+        if factory not in empty or factory in occupied:
+            raise RestartRequired
+        return ast.parse(empty[factory], mode="eval").body
+
+    def collect_constant(self, node: ast.stmt, *, adding: ModuleType | None = None) -> bool:
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
             target = node.targets[0]
         elif isinstance(node, ast.AnnAssign) and node.value is not None:
             target = node.target
         else:
             return False
-        if not isinstance(target, ast.Name) or not target.id.isupper() or node.value is None:
+        if not isinstance(target, ast.Name) or node.value is None:
+            return False
+        value = node.value
+        if adding is None and not target.id.isupper():
             return False
         try:
-            literal(node.value)
+            if adding is not None:
+                value = self._state_value(adding, target.id, value)
+            literal(value)
         except RestartRequired:
             return False
-        self.constants[target.id] = node.value
+        self.constants[target.id] = value
         if isinstance(node, ast.AnnAssign):
             self.annotations[target.id] = node.annotation
         return True
@@ -198,6 +227,8 @@ def _annotations(node: ast.FunctionDef) -> dict[str, ast.expr]:
 @dataclass
 class PackagePatch:
     package: ModuleType
+    installed: dict[Key, Installed] = field(default_factory=dict)
+    overrides: list[tuple[ModuleType, ast.stmt, bool]] = field(default_factory=list)
     records: list[Record] = field(default_factory=list)
     hooks: list[Hook] = field(default_factory=list)
     migrations: list[Migration] = field(default_factory=list)
@@ -219,6 +250,11 @@ class PackagePatch:
         code = compile(new, str(module.__file__), "exec", dont_inherit=True)
         before = Layout.parse(module, old)
         after = self.layouts[module] = Layout.parse(module, new)
+        # Only fresh names can become state. Leave earlier initializers in
+        # the startup comparison so a later Sync cannot reset a live value.
+        after.startup.body = [
+            node for node in after.startup.body if not after.collect_constant(node, adding=module)
+        ]
         for name, init in after.initializers.items():
             previous = before.initializers.get(name)
             if previous and ast.dump(previous) != ast.dump(init):
@@ -232,7 +268,15 @@ class PackagePatch:
         self.records.extend(records)
         for name, cls in added.items():
             self.bindings[module, name] = cls
-        self.hooks.extend(added_hooks(module, before.startup, after.startup))
+        for node, later, removing in startup_changes(before.startup, after.startup):
+            if isinstance(node, ast.Expr):
+                self.hooks.append(Hook.parse(module, node, later, removing))
+            elif isinstance(node, ast.If) or (
+                isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Attribute)
+            ):
+                self.overrides.append((module, node, removing))
+            else:
+                raise RestartRequired
         self._compare(module, before, after, code, new)
 
     def _compare(
@@ -556,7 +600,7 @@ class PackagePatch:
             if removed := record.removals():
                 removals[id(record.owner)] = removed
         pending = prepare_instances(factories, removals)
-        with switch_parents(self.records):
+        with switch_parents(self.records), override_methods(self, sources, _REMOVED):
             register(self.hooks, self.bindings, self.codes, self.defaults)
         for state, additions, discarded in pending:
             for name in discarded:
@@ -580,4 +624,4 @@ class PackagePatch:
             function.__annotations__ = hints
         for function, code in self.codes.items():
             function.__code__ = code
-        return bool(self.bindings or self.codes or self.hooks or self.records)
+        return bool(self.bindings or self.codes or self.hooks or self.records or self.overrides)
