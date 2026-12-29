@@ -154,6 +154,47 @@ describe("Heatmap hover tooltip HTML tags", () => {
     expect(onClick).toHaveBeenLastCalledWith(new window.Date(2024, 1, 1), null);
   });
 
+  it("reads consecutive UTC days across a leap day, gaps and navigation", () => {
+    const day = (month, date) => Date.UTC(2024, month, date) / 1000;
+    const heatmap = new window.ReviewHeatmap({
+      domain: "month",
+      subdomain: "day",
+      range: 1,
+      domLabForm: "%b",
+      start: day(0, 1) * 1000,
+      stop: day(6, 1) * 1000,
+      today: day(2, 10) * 1000,
+      offset: 0,
+      legend: [1, 2, 3, 4],
+      whole: true,
+      cell_shape: "rectangle",
+    });
+    heatmap.create([
+      [day(1, 28), 3, 4, 5],
+      [day(2, 10), 0, 6],
+      [day(2, 31), -7, -8],
+    ]);
+    const calendar = heatmap.heatmap;
+    const count = (month, date) => {
+      const time = new window.Date(2024, month, date).getTime();
+      return [...document.querySelectorAll(".graph-rect")].find(
+        (cell) => cell.__data__.t === time,
+      ).__data__.v;
+    };
+    calendar.jumpTo(new window.Date(2024, 1, 1));
+    expect(count(1, 29)).toBe(4);
+    calendar.next();
+    expect(count(2, 1)).toBe(5);
+    expect(count(2, 2)).toBeNull();
+    expect(count(2, 10)).toBe(0);
+    expect(count(2, 11)).toBe(6);
+    expect(count(2, 31)).toBe(-7);
+    calendar.next();
+    expect(count(3, 1)).toBe(-8);
+    calendar.previous();
+    expect(count(2, 1)).toBe(5);
+  });
+
   it("converts timestamps near visible months and revisits them after navigation", () => {
     const day = (month, date) => Date.UTC(2024, month, date) / 1000;
     const options = {
