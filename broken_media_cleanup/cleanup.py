@@ -33,6 +33,7 @@ class Scan:
     duplicates: dict[str, str] = field(default_factory=dict)
     repeated: int = 0
     notes: int = 0
+    tagged: int = 0
     changes: Any = None
 
 

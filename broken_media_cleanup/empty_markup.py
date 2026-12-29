@@ -18,9 +18,51 @@ VOID_TAGS = frozenset(
     "area base br col embed hr img input link meta param source track wbr".split()
 )
 _FORMATTING = frozenset("class style title color face size lang dir align".split())
+_CSS_URL = re.compile(r"url\s*\(", re.I)
 
 # A field containing a literal NUL bypasses markup cleanup.
 GAP = "\x00"
+
+
+def _has_text(data: str) -> bool:
+    return bool(data.replace("\u200b", "").replace("\ufeff", "").strip())
+
+
+class _FieldContent(HTMLParser):
+    found = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"svg", "math", "canvas"}:
+            self.found = True
+        for key, value in attrs:
+            if not value or not value.strip():
+                continue
+            if (
+                key in {"src", "srcset", "poster", "background", "srcdoc"}
+                or (tag == "object" and key == "data")
+                or (tag == "img" and key == "alt")
+                or (key == "style" and _CSS_URL.search(value))
+            ):
+                self.found = True
+
+    def handle_data(self, data: str) -> None:
+        if self.cdata_elem == "style" and _CSS_URL.search(data):
+            self.found = True
+        elif not self.cdata_elem and _has_text(data):
+            self.found = True
+
+
+def field_has_content(text: str) -> bool:
+    if "<" not in text and "&" not in text:
+        return _has_text(text)
+    parser = _FieldContent()
+    try:
+        parser.feed(text)
+        parser.close()
+    except (AssertionError, ValueError):
+        # An unparseable field cannot be confirmed empty.
+        return True
+    return parser.found
 
 
 def _emptied(text: str) -> bool:
@@ -45,7 +87,7 @@ def _removable(tag: str, attrs: list[tuple[str, str | None]]) -> bool:
     elif tag not in _WRAPPERS:
         return False
     return all(
-        key in allowed and not (key == "style" and re.search(r"url\s*\(", value or "", re.I))
+        key in allowed and not (key == "style" and _CSS_URL.search(value or ""))
         for key, value in attrs
     )
 

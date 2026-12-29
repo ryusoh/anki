@@ -11,6 +11,7 @@ from anki import errors  # type: ignore
 
 from .cleanup import Scan, move_to_trash
 from .duplicates import DuplicatePlan
+from .empty_markup import field_has_content
 from .missing_media import absent
 from .references import redirect_references, remove_duplicate_references, remove_references
 from .unused_media import Unused
@@ -40,12 +41,21 @@ def _candidate_ids(col: Any, files: Scan, stop: Event) -> set[int]:
     return candidates
 
 
+def _should_tag_empty_note(note: Any, fields: list[str]) -> bool:
+    return (
+        not any(map(field_has_content, fields))
+        and any(map(field_has_content, note.fields))
+        and not any(tag.casefold() == "cf" for tag in note.tags)
+    )
+
+
 def clean_collection(
     col: Any,
     files: Scan,
     stop: Event,
     *,
     remove_refs: bool = True,
+    tag_empty_notes: bool = True,
     missing: dict[int, set[str]] | None = None,
     repeated: set[int] | None = None,
     synced_at: int = 0,
@@ -106,6 +116,7 @@ def clean_collection(
     removed = set()
     saved = {}
     repeats = 0
+    tagged = 0
     redirected: Counter[str] = Counter()
     for nid, note, fields, lost in planned:
         still_missing = {name for name in lost if absent(files.folder, name)}
@@ -124,12 +135,16 @@ def clean_collection(
                 fields[idx], count = remove_duplicate_references(text, files.folder)
                 repeats += count
         if fields != note.fields:
+            if tag_empty_notes and _should_tag_empty_note(note, fields):
+                note.tags.append("cf")
+                tagged += 1
             note.fields[:] = fields
             removed.update(still_missing)
             changed.append(note)
     if changed and not stop.is_set():
         result.changes = col.update_notes(changed)
         result.notes = len(changed)
+        result.tagged = tagged
         result.repeated = repeats
         result.missing = removed
         if redirects:

@@ -275,6 +275,25 @@ def test_default_profile_cleanup_saves_notes_and_explains_undo(app):
     assert "元に戻す" in text
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_automatic_cleanup_can_tag_and_report_empty_notes_separately(app, enabled):
+    cleanup, mw, _, drain = app
+    if not enabled:
+        mw.addonManager.getConfig.return_value["tag_empty_notes"] = False
+    mw.col.db.list.return_value = [1]
+    note = mw.col.get_note.return_value
+    note.fields = ["[sound:bad.mp3]", "<br>"]
+    note.tags = ["study"]
+    cleanup.profile_opened()
+    drain()
+    mw.col.update_notes.assert_called_once_with([note])
+    assert note.fields == ["", "<br>"]
+    assert note.tags == (["study", "cf"] if enabled else ["study"])
+    cleanup.show_last()
+    for message in (addon.tooltip.call_args.args[0], addon.showText.call_args.args[0]):
+        assert ("空になったノート 1 件に「cf」" in message) == enabled
+
+
 def test_reference_cleanup_can_be_switched_off_separately(app):
     cleanup, mw, _, drain = app
     mw.addonManager.getConfig.return_value = {"automatic": True, "remove_references": False}

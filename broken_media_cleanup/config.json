@@ -1,6 +1,7 @@
 {
   "automatic": true,
   "remove_references": true,
+  "tag_empty_notes": true,
   "remove_missing_references": true,
   "trash_unused_media": true,
   "deduplicate_media": true,
