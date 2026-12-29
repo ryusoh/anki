@@ -11,6 +11,7 @@ from anki import errors  # type: ignore
 from .cleanup import Scan, move_to_trash
 from .missing_media import absent
 from .references import remove_references
+from .unused_media import Unused
 
 # Encoded filenames can differ from every literal spelling on disk.
 _ENCODED = (
@@ -45,6 +46,7 @@ def clean_collection(
     remove_refs: bool = True,
     missing: dict[int, set[str]] | None = None,
     synced_at: int = 0,
+    unused: Unused | None = None,
 ) -> Scan:
     # Read and parse before moving anything. Replan from the original fields if a
     # file was skipped or arrived between discovery and the collection operation.
@@ -74,6 +76,13 @@ def clean_collection(
                 planned.append((note, fields, lost))
 
     result = move_to_trash(files, col.media.trash_files, stop)
+    if unused is not None and not stop.is_set():
+        for name in damaged:
+            unused.files.pop(name, None)
+        if col.mod == unused.collection_mod:
+            trashed = move_to_trash(unused, col.media.trash_files, stop)
+            result.unused = set(trashed.files)
+            result.skipped += trashed.skipped
     if not planned or stop.is_set():
         return result
 

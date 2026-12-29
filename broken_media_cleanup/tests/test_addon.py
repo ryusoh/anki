@@ -187,6 +187,7 @@ def test_hooks_registered():
         ("main_window_did_init", "setup_menu"),
         ("profile_did_open", "profile_opened"),
         ("profile_will_close", "profile_closed"),
+        ("collection_will_temporarily_close", "collection_closing"),
         ("sync_will_start", "sync_started"),
         ("sync_did_finish", "sync_finished"),
         ("media_sync_did_start_or_stop", "media_sync_changed"),
@@ -425,3 +426,122 @@ def test_failed_inventory_leaves_notes_intact_and_allows_retry(syncing):
     cleanup.media_progress("同期が完了しました")
     drain()
     mw.col.update_notes.assert_called_once()
+
+
+@pytest.fixture
+def unused(syncing, monkeypatch):
+    cleanup, mw, queue, drain = syncing
+    mw.col.media.trash_files.reset_mock()
+    mw.col.db.all.return_value = [(91, "word\x1f[sound:used.mp3]")]
+    mw.col.models.all.return_value = [{"css": "", "tmpls": []}]
+    mw.col.mod = 123
+    folder = addon.Path(mw.col.media.dir())
+    (folder / "used.mp3").write_bytes(b"recording")
+    (folder / "orphan.jpg").write_bytes(b"image")
+    now = int(time.time()) + 86500
+    monkeypatch.setattr(addon, "time", SimpleNamespace(time=lambda: now))
+    return cleanup, mw, queue, drain
+
+
+def test_unused_moves_only_after_both_syncs_and_is_reported(unused):
+    cleanup, mw, _, drain = unused
+    cleanup.request(manual=True)
+    drain()
+    mw.col.media.trash_files.assert_not_called()
+    cleanup.sync_started()
+    finish_media(cleanup, mw)
+    cleanup.sync_finished()
+    drain()
+    mw.col.media.trash_files.assert_not_called()
+    cleanup.media_progress("同期が完了しました")
+    drain()
+    mw.col.media.trash_files.assert_called_once_with(["orphan.jpg"])
+    mw.col.update_notes.assert_not_called()
+    cleanup.show_last()
+    report = addon.showText.call_args.args[0]
+    assert "未使用" in report and "orphan.jpg" in report and "復元" in report
+
+
+@pytest.mark.parametrize("case", ["periodic", "failed", "aborted", "off", "new_sync", "full"])
+def test_no_unused_cleanup_without_confirmed_paired_sync(unused, case):
+    cleanup, mw, _, drain = unused
+    if case != "periodic":
+        cleanup.sync_started()
+    if case == "full":
+        cleanup.collection_closing(mw.col)
+    finish_media(cleanup, mw)
+    if case != "periodic":
+        cleanup.sync_finished()
+    if case == "off":
+        mw.addonManager.getConfig.return_value = {"automatic": True, "trash_unused_media": False}
+    if case == "new_sync":
+        cleanup.sync_started()
+        cleanup.sync_finished()
+    if case != "failed":
+        cleanup.media_progress("中止" if case == "aborted" else "同期が完了しました")
+    drain()
+    mw.col.media.trash_files.assert_not_called()
+
+
+def test_unused_cleanup_independent_of_note_edit_preferences(unused):
+    cleanup, mw, _, drain = unused
+    mw.addonManager.getConfig.return_value = {"automatic": True, "remove_references": False}
+    cleanup.sync_started()
+    finish_media(cleanup, mw)
+    cleanup.sync_finished()
+    cleanup.media_progress("同期が完了しました")
+    drain()
+    mw.col.media.trash_files.assert_called_once_with(["orphan.jpg"])
+    mw.col.update_notes.assert_not_called()
+
+
+def test_edit_between_discovery_and_trash_invalidates_unused_list(unused):
+    cleanup, mw, queue, drain = unused
+    cleanup.sync_started()
+    finish_media(cleanup, mw)
+    cleanup.sync_finished()
+    cleanup.media_progress("同期が完了しました")
+    while queue and not mw.col.db.all.called:
+        queue.pop(0)()
+    assert mw.col.db.all.called and queue
+    mw.col.mod += 1
+    mw.col.db.all.return_value = [(91, '<img src="orphan.jpg">[sound:used.mp3]')]
+    drain()
+    mw.col.media.trash_files.assert_not_called()
+
+
+def test_media_completed_before_note_sync_cannot_authorize_unused_cleanup(unused):
+    cleanup, mw, _, drain = unused
+    cleanup.sync_started()
+    finish_media(cleanup, mw)
+    cleanup.media_progress("同期が完了しました")
+    cleanup.sync_finished()
+    drain()
+    mw.col.media.trash_files.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["replace", "trash_collision", "profile_closed", "sync_started"])
+def test_revalidate_unused_candidates_before_trashing(unused, change):
+    cleanup, mw, queue, drain = unused
+    cleanup.sync_started()
+    mw.media_syncer.is_syncing.return_value = True
+    cleanup.media_sync_changed(True)
+    cleanup.sync_finished()
+    mw.media_syncer.is_syncing.return_value = False
+    cleanup.media_sync_changed(False)
+    cleanup.media_progress("同期が完了しました")
+    while queue and not mw.col.db.all.called:
+        queue.pop(0)()
+    assert mw.col.db.all.called and queue
+    folder = addon.Path(mw.col.media.dir())
+    if change == "replace":
+        (folder / "orphan.jpg").write_bytes(b"new content")
+    elif change == "trash_collision":
+        (folder.parent / "media.trash" / "orphan.jpg").write_bytes(b"previous file")
+    elif change == "profile_closed":
+        cleanup.profile_closed()
+    else:
+        cleanup.sync_started()
+    drain()
+    mw.col.media.trash_files.assert_not_called()
+    assert (folder / "orphan.jpg").exists()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from concurrent.futures import Future
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -17,6 +18,7 @@ from aqt.utils import showText, tooltip, tr  # type: ignore
 from .cleanup import Scan, scan
 from .missing_media import find_missing
 from .notes import clean_collection
+from .unused_media import Unused, find_unused
 
 _CHECKPOINT = "broken_media_cleanup_v1"
 _TITLE = "破損メディアの整理"
@@ -28,21 +30,35 @@ def _config() -> dict[str, bool]:
     return aqt.mw.addonManager.getConfig(__name__) or {}
 
 
-def _missing_enabled() -> bool:
+def _enabled(*settings: str) -> bool:
     config = _config()
     return (
         config.get("automatic") is True
-        and config.get("remove_references", True) is True
-        and config.get("remove_missing_references", True) is True
+        and all(config.get(name, True) is True for name in settings)
         and aqt.mw.pm.media_syncing_enabled()
     )
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    col: Any
+    synced_at: int
+    paired: bool
+
+
+@dataclass
+class Inventory:
+    missing: dict[int, set[str]]
+    unused: Unused | None = None
 
 
 class Cleanup:
     def __init__(self) -> None:
         self.active = False
         self.media_collection: Any = None
-        self.confirmed: tuple[Any, int] | None = None
+        self.sync_collection: Any = None
+        self.paired = False
+        self.confirmed: Confirmation | None = None
         self.syncing = False
         self.pending = False
         self.manual = False
@@ -67,7 +83,8 @@ class Cleanup:
 
     def profile_closed(self) -> None:
         self._cancel()
-        self.media_collection = self.confirmed = None
+        self.sync_collection = self.media_collection = self.confirmed = None
+        self.paired = False
         self.active = self.syncing = self.pending = self.manual = False
         self.last = ""
 
@@ -78,11 +95,18 @@ class Cleanup:
 
     def sync_started(self) -> None:
         self.syncing = True
+        self.sync_collection = aqt.mw.col if self.active else None
         self.media_collection = self.confirmed = None
+        self._cancel()
+
+    def collection_closing(self, col: Any) -> None:
+        # A full download can start the media monitor even after a failed transfer.
+        self.sync_collection = self.media_collection = self.confirmed = None
         self._cancel()
 
     def sync_finished(self) -> None:
         self.syncing = False
+        self.sync_collection = None
         self.request()
 
     def on_message(self, handled: tuple[bool, Any], message: str, context: Any) -> tuple[bool, Any]:
@@ -96,6 +120,10 @@ class Cleanup:
         if running:
             self.confirmed = None
             self.media_collection = aqt.mw.col if self.active else None
+            # Normal sync starts the media monitor on success before sync_did_finish.
+            self.paired = (
+                self.sync_collection is not None and self.sync_collection is self.media_collection
+            )
             self._cancel()
         elif self.pending:
             self.request()
@@ -108,8 +136,16 @@ class Cleanup:
             return
         synced = self.media_collection
         self.media_collection = None
-        if entry == tr.sync_media_complete() and synced is mw.col and _missing_enabled():
-            self.confirmed = (synced, int(time.time()))
+        paired = self.paired and not self.syncing
+        if (
+            entry == tr.sync_media_complete()
+            and synced is mw.col
+            and (
+                _enabled("remove_references", "remove_missing_references")
+                or (paired and _enabled("trash_unused_media"))
+            )
+        ):
+            self.confirmed = Confirmation(synced, int(time.time()), paired)
             self.request()
 
     def request(self, *, manual: bool = False) -> None:
@@ -166,7 +202,7 @@ class Cleanup:
                 mw.pm.profile[_CHECKPOINT] = result.cutoff
             self._report(result)
             self.manual = False
-            if self.confirmed and self.confirmed[0] is col:
+            if self.confirmed and self.confirmed.col is col:
                 self.request()
 
         def scanned(future: Future[Scan]) -> None:
@@ -179,27 +215,45 @@ class Cleanup:
                 return
             confirmed = self.confirmed
             self.confirmed = None
-            if confirmed and confirmed[0] is col and _missing_enabled():
-                synced_at = confirmed[1]
+            if not confirmed or confirmed.col is not col:
+                apply(files, Inventory({}), 0)
+                return
+            synced_at = confirmed.synced_at
+            missing_enabled = _enabled("remove_references", "remove_missing_references")
+            unused_enabled = confirmed.paired and _enabled("trash_unused_media")
+            if not missing_enabled and not unused_enabled:
+                apply(files, Inventory({}), 0)
+                return
 
-                def discovered(done: Future[dict[int, set[str]]]) -> None:
-                    if not current():
-                        return
-                    try:
-                        missing = done.result()
-                    except Exception as error:
-                        failed(error)
-                        return
-                    apply(files, missing if _missing_enabled() else {}, synced_at)
+            def discover() -> Inventory:
+                inventory = Inventory({})
+                if missing_enabled:
+                    inventory.missing = find_missing(col, folder, stop, synced_at=synced_at)
+                if unused_enabled:
+                    inventory.unused = find_unused(col, folder, stop, synced_at=synced_at)
+                return inventory
 
-                mw.taskman.run_in_background(
-                    lambda: find_missing(col, folder, stop, synced_at=synced_at), discovered
-                )
-            else:
-                apply(files, {}, 0)
+            def discovered(done: Future[Inventory]) -> None:
+                if not current():
+                    return
+                try:
+                    inventory = done.result()
+                except Exception as error:
+                    failed(error)
+                    return
+                if not _enabled("remove_references", "remove_missing_references"):
+                    inventory.missing.clear()
+                if not _enabled("trash_unused_media"):
+                    inventory.unused = None
+                apply(files, inventory, synced_at)
 
-        def apply(files: Scan, missing: dict[int, set[str]], synced_at: int) -> None:
-            if not files.files and not missing:
+            mw.taskman.run_in_background(discover, discovered)
+
+        def apply(files: Scan, inventory: Inventory, synced_at: int) -> None:
+            unused = inventory.unused
+            if not files.files and not inventory.missing and not (unused and unused.files):
+                if unused:
+                    files.skipped += unused.skipped
                 finished(files)
                 return
             remove_refs = _config().get("remove_references", True) is True
@@ -208,7 +262,13 @@ class Cleanup:
                 if active is not col or stop.is_set():
                     return Scan(folder, files.cutoff, changes=collection.OpChanges())
                 result = clean_collection(
-                    col, files, stop, remove_refs=remove_refs, missing=missing, synced_at=synced_at
+                    col,
+                    files,
+                    stop,
+                    remove_refs=remove_refs,
+                    missing=inventory.missing,
+                    synced_at=synced_at,
+                    unused=unused,
                 )
                 if result.changes is None:
                     result.changes = collection.OpChanges()
@@ -224,6 +284,8 @@ class Cleanup:
 
     def _report(self, result: Scan) -> None:
         summary = f"破損メディア {len(result.files)} 件をゴミ箱に移動しました。"
+        if result.unused:
+            summary += f"\n未使用メディア {len(result.unused)} 件をゴミ箱に移動しました。"
         if result.missing:
             summary += f"\n見つからないファイル {len(result.missing)} 件の参照を整理しました。"
         if result.notes:
@@ -233,17 +295,19 @@ class Cleanup:
         if result.skipped:
             summary += f"\n{result.skipped} 件をスキップしました。"
         report = summary
-        if result.files or result.missing:
+        if result.files or result.unused or result.missing:
             rows = [f"{name} （{reason}）" for name, (_, reason) in sorted(result.files.items())]
+            rows.extend(f"{name} （未使用）" for name in sorted(result.unused))
             rows.extend(f"{name} （同期後も見つからず）" for name in sorted(result.missing))
             report = "\n\n".join([summary, "\n".join(rows)])
-            if result.files:
+            if result.files or result.unused:
                 report += "\n\n" + _RESTORE
-        if result.files or result.missing or result.skipped:
+        changed = result.files or result.unused or result.missing or result.skipped
+        if changed:
             self.last = report
         if self.manual:
             showText(report, title=_TITLE, plain_text_edit=True)
-        elif result.files or result.missing or result.skipped:
+        elif changed:
             tooltip(
                 summary.replace("\n", "<br>") + f"<br>ツール → {_TITLE} → 前回の整理結果",
                 period=6000,
@@ -254,6 +318,7 @@ coordinator = Cleanup()
 gui_hooks.main_window_did_init.append(coordinator.setup_menu)
 gui_hooks.profile_did_open.append(coordinator.profile_opened)
 gui_hooks.profile_will_close.append(coordinator.profile_closed)
+gui_hooks.collection_will_temporarily_close.append(coordinator.collection_closing)
 gui_hooks.sync_will_start.append(coordinator.sync_started)
 gui_hooks.sync_did_finish.append(coordinator.sync_finished)
 gui_hooks.media_sync_did_start_or_stop.append(coordinator.media_sync_changed)
