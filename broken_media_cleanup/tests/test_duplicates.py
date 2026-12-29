@@ -155,6 +155,25 @@ def test_batch_redirects_are_saved_before_trash(pair):
     assert not discover(col, folder).duplicate_plan.redirects
 
 
+def test_same_field_redirects_collapse_before_one_save_and_trash(library):
+    col, db, folder, add = library
+    add("a.mp3")
+    add("other.mp3")
+    db.execute("insert into notes values(1, '[sound:other.mp3]word[sound:a.mp3]')")
+    report = clean_collection(
+        col,
+        Scan(folder, time.time()),
+        Event(),
+        unused=discover(col, folder),
+        synced_at=int(time.time()) + 86500,
+        repeated=set(),
+    )
+    assert report.repeated == 1
+    assert report.duplicates == {"other.mp3": "a.mp3"}
+    assert col.get_note(1).fields == ["[sound:a.mp3]word"]
+    col.update_notes.assert_called_once()
+
+
 @pytest.mark.parametrize("case", ["keeper", "source", "collision", "edited", "cancel"])
 def test_changed_pair_or_collection_aborts_redirects(pair, case):
     col, db, folder, inventory = pair

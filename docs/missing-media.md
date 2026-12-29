@@ -31,6 +31,15 @@ to the most frequently referenced byte-identical copy before trashing the
 others. To reverse this, disable automatic cleanup, undo the note update
 immediately and restore the files from **Tools → Check Media**.
 
+After both syncs succeed, `deduplicate_references` keeps the first reference
+to each local file **in each field**, including repeats created by filename
+redirects. A recording used on both sides stays in both fields. This step
+leaves the file in place. It skips cloze fields and media players with
+alternate sources or fallback content. Elements hidden by the `hidden`
+attribute or inline `display: none` or `visibility: hidden` styles do not
+count toward the first occurrence. To keep intentional repeats, turn
+this setting off and use **Edit → Undo** immediately after cleanup.
+
 To list every referenced-but-missing file (read-only, run from repo root):
 
 ```bash

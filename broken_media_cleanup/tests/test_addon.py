@@ -571,7 +571,11 @@ def test_duplicates_need_paired_success_and_permission_to_edit_notes(unused, cas
         (91, "word\x1f[sound:used.mp3]"),
         (92, "[sound:a.mp3][sound:a.mp3]"),
     ]
-    mw.col.get_note.return_value.fields = ["word", "[sound:used.mp3]"]
+    notes = {
+        nid: SimpleNamespace(fields=text.split("\x1f"), mod=0)
+        for nid, text in mw.col.db.all.return_value
+    }
+    mw.col.get_note.side_effect = notes.__getitem__
     if case != "periodic":
         cleanup.sync_started()
     finish_media(cleanup, mw)
@@ -586,11 +590,65 @@ def test_duplicates_need_paired_success_and_permission_to_edit_notes(unused, cas
     if case == "paired":
         mw.col.update_notes.assert_called_once()
         mw.col.media.trash_files.assert_called_once_with(["used.mp3"])
-        assert mw.col.get_note.return_value.fields == ["word", "[sound:a.mp3]"]
+        assert notes[91].fields == ["word", "[sound:a.mp3]"]
+        assert notes[92].fields == ["[sound:a.mp3]"]
         cleanup.show_last()
         report = addon.showText.call_args.args[0]
         assert "重複" in report and "used.mp3" in report and "a.mp3" in report
         assert (folder / "orphan.jpg").exists()
+    elif case == "off":
+        mw.col.update_notes.assert_called_once_with([notes[92]])
+        assert notes[91].fields == ["word", "[sound:used.mp3]"]
+        assert notes[92].fields == ["[sound:a.mp3]"]
+        mw.col.media.trash_files.assert_not_called()
     else:
         mw.col.update_notes.assert_not_called()
         mw.col.media.trash_files.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["paired", "periodic", "failed", "off", "refs_off", "disabled_late", "edited", "new_sync"],
+)
+def test_repeat_cleanup_is_independent_and_requires_successful_paired_sync(unused, case):
+    cleanup, mw, queue, drain = unused
+    config = {
+        "automatic": True,
+        "remove_missing_references": False,
+        "trash_unused_media": False,
+        "deduplicate_media": False,
+    }
+    if case == "off":
+        config["deduplicate_references"] = False
+    if case == "refs_off":
+        config["remove_references"] = False
+    mw.addonManager.getConfig.return_value = config
+    sound = "[sound:used.mp3]"
+    note = mw.col.get_note.return_value
+    note.fields = [sound, sound + "<br>" + sound + "[sound:gone.mp3]"]
+    mw.col.db.all.return_value = [(91, "\x1f".join(note.fields))]
+    if case != "periodic":
+        cleanup.sync_started()
+    finish_media(cleanup, mw)
+    if case != "periodic":
+        cleanup.sync_finished()
+    cleanup.media_progress("中止" if case == "failed" else "同期が完了しました")
+    if case in ("disabled_late", "edited", "new_sync"):
+        while queue and not mw.col.db.all.called:
+            queue.pop(0)()
+        assert mw.col.db.all.called
+        if case == "disabled_late":
+            config["deduplicate_references"] = False
+        elif case == "edited":
+            note.mod = int(addon.time.time())
+        else:
+            cleanup.sync_started()
+    drain()
+    mw.col.media.trash_files.assert_not_called()
+    if case == "paired":
+        mw.col.update_notes.assert_called_once_with([note])
+        assert note.fields == [sound, sound + "<br>[sound:gone.mp3]"]
+        cleanup.show_last()
+        assert "重複した参照 1 件" in addon.showText.call_args.args[0]
+    else:
+        mw.col.update_notes.assert_not_called()

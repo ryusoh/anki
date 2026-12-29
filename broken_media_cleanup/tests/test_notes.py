@@ -194,3 +194,20 @@ def test_disabling_references_applies_to_already_missing_files(collection):
     assert not report.missing
     col.get_note.assert_not_called()
     col.update_notes.assert_not_called()
+
+
+def test_repeated_media_only_edits_the_affected_field_and_never_trashes_the_file(collection):
+    col, folder, db = collection
+    (folder / "voice.mp3").write_bytes(b"recording")
+    sound = "[sound:voice.mp3]"
+    db.executemany(
+        "insert into notes values(?, ?)",
+        [(1, f"{sound}\x1f{sound}text{sound}{sound}"), (2, f"{sound}\x1f{sound}")],
+    )
+    report = run(col, folder, repeated={1, 2})
+    assert report.notes == 1 and report.repeated == 2
+    col.update_notes.assert_called_once()
+    (saved,) = col.update_notes.call_args.args
+    assert [note.fields for note in saved] == [[sound, sound + "text"]]
+    col.media.trash_files.assert_not_called()
+    assert (folder / "voice.mp3").read_bytes() == b"recording"

@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from broken_media_cleanup.missing_media import find_missing
+from broken_media_cleanup.missing_media import find_references
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def test_discovers_only_unambiguous_local_media_references(media):
             (11, '<object data="absent.webm">fallback</object>'),
         ],
     )
-    assert find_missing(col, folder, Event(), synced_at=1) == {
+    assert find_references(col, folder, Event(), synced_at=1).missing == {
         1: {"gone*.mp3"},
         2: {"missing image.jpg"},
         3: {"clip.ogg", "a&b.png"},
@@ -65,14 +65,14 @@ def test_lookup_error_is_not_evidence_of_absence(media, monkeypatch):
         return original(path)
 
     monkeypatch.setattr(Path, "lstat", denied)
-    assert not find_missing(col, folder, Event(), synced_at=1)
+    assert not find_references(col, folder, Event(), synced_at=1).missing
 
 
 def test_cancel_discards_the_partial_inventory(media):
     folder, db, col = media
     stop = Event()
     col.db.all.side_effect = lambda *_: stop.set() or [(1, "[sound:missing.mp3]")]
-    assert not find_missing(col, folder, stop, synced_at=1)
+    assert not find_references(col, folder, stop, synced_at=1).missing
 
 
 def test_read_notes_in_batches(media):
@@ -81,7 +81,7 @@ def test_read_notes_in_batches(media):
         "insert into notes (id, flds) values (?,?)", [(n, "no media") for n in range(1, 5001)]
     )
     db.execute("insert into notes (id, flds) values(5001,'[sound:last.wav]')")
-    assert find_missing(col, folder, Event(), synced_at=1) == {5001: {"last.wav"}}
+    assert find_references(col, folder, Event(), synced_at=1).missing == {5001: {"last.wav"}}
     assert 1 < col.db.all.call_count < 12
 
 
@@ -91,7 +91,7 @@ def test_sync_does_not_authorize_cleanup_of_newer_references(media):
         "insert into notes values (?, ?, ?)",
         [(1, "[sound:old.mp3]", 49), (2, "[sound:current.mp3]", 50), (3, "[sound:new.mp3]", 51)],
     )
-    assert find_missing(col, folder, Event(), synced_at=50) == {1: {"old.mp3"}}
+    assert find_references(col, folder, Event(), synced_at=50).missing == {1: {"old.mp3"}}
 
 
 def test_ambiguous_filename_encodings_are_preserved(media):
@@ -106,4 +106,24 @@ def test_ambiguous_filename_encodings_are_preserved(media):
             (3, '<img src=" missing.jpg">[sound: _static.ogg]'),
         ],
     )
-    assert not find_missing(col, folder, Event(), synced_at=1)
+    assert not find_references(col, folder, Event(), synced_at=1).missing
+
+
+def test_discover_repeated_references_per_field_during_missing_scan(media):
+    folder, db, col = media
+    (folder / "image 1.png").touch()
+    (folder / "sound.mp3").touch()
+    db.executemany(
+        "insert into notes values(?, ?, ?)",
+        [
+            (1, '[sound:sound.mp3]\x1f[sound:sound.mp3]', 0),
+            (2, '<img src="image%201.png"><img src="image 1.png">[sound:gone.mp3]', 0),
+            (3, '[sound:sound.mp3][sound:sound.mp3]', 1),
+            (4, 'front\x1f[sound:sound.mp3] ... [sound:sound.mp3]', 0),
+        ],
+    )
+    found = find_references(col, folder, Event(), synced_at=1, check_repeated=True)
+    assert found.missing == {2: {"gone.mp3"}}
+    assert found.repeated == {2, 4}
+    col.db.all.assert_called_once()
+    col.get_note.assert_not_called()

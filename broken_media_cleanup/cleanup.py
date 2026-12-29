@@ -31,6 +31,7 @@ class Scan:
     missing: set[str] = field(default_factory=set)
     unused: set[str] = field(default_factory=set)
     duplicates: dict[str, str] = field(default_factory=dict)
+    repeated: int = 0
     notes: int = 0
     changes: Any = None
 
