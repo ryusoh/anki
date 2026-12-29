@@ -56,6 +56,52 @@ describe("Heatmap hover tooltip HTML tags", () => {
     }
   });
 
+  it.each(["year", "month"])(
+    "indexes visible days once per %s update, including leap day",
+    (domain) => {
+      const calendar = new window.CalHeatMap();
+      const start = new window.Date(2024, 1, 1);
+      const day = (month, date, hour = 0) =>
+        new window.Date(2024, month, date, hour).getTime() / 1000;
+      calendar.init({
+        start,
+        domain,
+        subDomain: "day",
+        range: domain === "year" ? 1 : 2,
+        displayLegend: false,
+        tooltip: true,
+        data: { [day(1, 29)]: 2, [day(2, 10)]: 3 },
+      });
+      const lookup = (ts) =>
+        Array.from(document.querySelectorAll(".graph-rect")).find(
+          (rect) => rect.__data__.t === ts * 1000,
+        ).__data__.v;
+      const ranges = jest.spyOn(calendar, "getDomain");
+      const records = {
+        [day(1, 29, 12)]: 4,
+        [day(2, 10, 1)]: 5,
+        [day(2, 10, 23)]: 6,
+        [day(2, 31, 23)]: -7,
+        [day(12, 1)]: 8,
+      };
+      // A partial month update must leave the neighboring month intact.
+      calendar.parseDatas(
+        records,
+        calendar.APPEND_ON_UPDATE,
+        new window.Date(2024, domain === "month" ? 2 : 0, 1),
+        new window.Date(2024, 3, 1),
+      );
+      expect(lookup(day(1, 29))).toBe(domain === "month" ? 2 : 6);
+      expect(lookup(day(2, 10))).toBe(14);
+      expect(lookup(day(2, 31))).toBe(-7);
+      expect(ranges).not.toHaveBeenCalled();
+
+      calendar.update({ [day(2, 10)]: 9 });
+      expect(lookup(day(1, 29))).toBeNull();
+      expect(lookup(day(2, 10))).toBe(9);
+    },
+  );
+
   it.each([true, false])(
     "paints data before the first frame and updates it with tooltip=%s",
     (tooltip) => {
