@@ -102,6 +102,98 @@ describe("Heatmap hover tooltip HTML tags", () => {
     },
   );
 
+  it("sets initial bounds immediately and delegates events for unlabeled days", () => {
+    const calendar = new window.CalHeatMap();
+    const start = new window.Date(2024, 0, 1);
+    const onClick = jest.fn();
+    const time = +start / 1000;
+    calendar.init({
+      start,
+      domain: "month",
+      subDomain: "day",
+      range: 1,
+      displayLegend: false,
+      tooltip: true,
+      dayLabel: true,
+      cellRadius: 5,
+      onClick,
+      data: { [time]: 4 },
+    });
+    const root = document.querySelector(".cal-heatmap-container");
+    const graph = root.querySelector(".graph");
+    expect(Number(root.getAttribute("width"))).toBeGreaterThan(0);
+    expect(Number(root.getAttribute("height"))).toBeGreaterThan(0);
+    expect(Number(graph.getAttribute("x"))).toBeGreaterThan(0);
+    const group = graph.querySelector(".graph-subdomain-group");
+    expect(group.childElementCount).toBe(31);
+    const cell = group.firstElementChild;
+    expect(cell.localName).toBe("rect");
+    expect(cell.getAttribute("role")).toBe("img");
+    expect(cell.getAttribute("rx")).toBe("5");
+    expect(cell.__onclick).toBeUndefined();
+    const send = (target, type) =>
+      target.dispatchEvent(new window.MouseEvent(type, { bubbles: true }));
+    send(group, "click");
+    expect(onClick).not.toHaveBeenCalled();
+    send(cell, "click");
+    expect(onClick).toHaveBeenCalledWith(start, 4);
+    calendar.update({ [time]: 7 });
+    send(cell, "click");
+    expect(onClick).toHaveBeenLastCalledWith(start, 7);
+    send(cell, "mouseover");
+    const tooltip = document.querySelector(".ch-tooltip");
+    expect(tooltip.style.display).toBe("block");
+    expect(tooltip.style.left).toMatch(/px$/);
+    expect(tooltip.style.top).toMatch(/px$/);
+    send(cell, "mouseout");
+    expect(tooltip.style.display).toBe("none");
+    calendar.next();
+    const february = graph.querySelector(".m_2 .graph-subdomain-group");
+    expect(february.childElementCount).toBe(29);
+    send(february.firstElementChild, "click");
+    expect(onClick).toHaveBeenLastCalledWith(new window.Date(2024, 1, 1), null);
+  });
+
+  it("converts timestamps near visible months and revisits them after navigation", () => {
+    const day = (month, date) => Date.UTC(2024, month, date) / 1000;
+    const options = {
+      domain: "month",
+      subdomain: "day",
+      range: 1,
+      domLabForm: "%b",
+      start: day(1, 1) * 1000,
+      stop: day(6, 1) * 1000,
+      today: day(2, 10) * 1000,
+      offset: 0,
+      legend: [1, 2, 3, 4],
+      whole: true,
+      cell_shape: "rectangle",
+    };
+    const data = {
+      [day(1, 29)]: 3,
+      [day(2, 1)]: 4,
+      [day(2, 10)]: 5,
+      [day(2, 31) + 43200]: 6,
+      [day(3, 1)]: -7,
+      [day(6, 1)]: -8,
+    };
+    const heatmap = new window.ReviewHeatmap(options);
+    heatmap.create(data);
+    const calendar = heatmap.heatmap;
+    calendar.jumpTo(new window.Date(2024, 2, 1));
+    const convert = calendar.options.afterLoadData;
+    const converted = convert(data);
+    const local = (ts) =>
+      ts + new window.Date(ts * 1000).getTimezoneOffset() * 60;
+    expect(converted[local(day(2, 1))]).toBe(4);
+    expect(converted[local(day(2, 10))]).toBe(5);
+    expect(converted[local(day(2, 31) + 43200)]).toBe(6);
+    expect(converted[local(day(6, 1))]).toBeUndefined();
+    calendar.next();
+    const april = document.querySelector(".m_4 .graph-rect");
+    expect(april.__data__.v).toBe(-7);
+  });
+
   it.each([true, false])(
     "paints data before the first frame and updates it with tooltip=%s",
     (tooltip) => {

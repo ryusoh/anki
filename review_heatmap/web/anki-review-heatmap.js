@@ -18,6 +18,10 @@ document.head.appendChild(__vite_style__);
    *  Contributors: gakada, Srdjan Prpa
    */
   const d3 = window.d3;
+  // A title or a text label needs a group to share the rectangle's datum.
+  function singleRect(options) {
+    return options.tooltip && options.subDomainTextFormat === null;
+  }
   const CalHeatMap = function () {
     const self = this;
     this.allowedDataType = ["json", "csv", "tsv", "txt"];
@@ -783,15 +787,27 @@ document.head.appendChild(__vite_style__);
           }
         })
         .attr("class", "graph-subdomain-group");
+      const flat = singleRect(options);
       const rect = subDomainSvgGroup
-        .selectAll("g")
+        .selectAll(flat ? "rect" : "g")
         .data(function (d2) {
           return self._domains.get(d2);
         })
         .enter()
-        .append("g");
-      rect
-        .append("rect")
+        .append(flat ? "rect" : "g");
+      function onCell(selection, event, listener) {
+        if (!flat) {
+          selection.on(event, listener);
+          return;
+        }
+        subDomainSvgGroup.on(event, function () {
+          const cell = d3.event.target;
+          if (cell.parentNode === this && cell.localName === "rect") {
+            listener.call(cell, cell.__data__);
+          }
+        });
+      }
+      (flat ? rect : rect.append("rect"))
         .attr("class", function (d2) {
           return (
             "graph-rect" +
@@ -807,12 +823,13 @@ document.head.appendChild(__vite_style__);
         .attr("y", function (d2) {
           return self.positionSubDomainY(d2.t);
         })
-        .on("click", function (d2) {
+        .call(onCell, "click", function (d2) {
           if (options.onClick !== null) {
             return self.onClick(new Date(d2.t), d2.v);
           }
         })
         .call(function (selection) {
+          if (flat) selection.attr("role", "img");
           if (options.cellRadius > 0) {
             selection
               .attr("rx", options.cellRadius)
@@ -826,8 +843,10 @@ document.head.appendChild(__vite_style__);
             selection.attr("fill", options.legendColors.base);
           }
           if (options.tooltip) {
-            selection.on("mouseover", function (d2) {
-              const domainNode = this.parentNode.parentNode;
+            onCell(selection, "mouseover", function (d2) {
+              const domainNode = flat
+                ? this.parentNode
+                : this.parentNode.parentNode;
               const htmlStr = self.getSubDomainTitle(d2);
               self.tooltip
                 .each(function () {
@@ -875,7 +894,7 @@ document.head.appendChild(__vite_style__);
                   "px;",
               );
             });
-            selection.on("mouseout", function () {
+            onCell(selection, "mouseout", function () {
               self.tooltip.attr("style", "display:none").text("");
             });
           }
@@ -1325,9 +1344,10 @@ document.head.appendChild(__vite_style__);
       if (arguments.length === 0) {
         svg = parent.root.selectAll(".graph-domain");
       }
+      const flat = singleRect(options);
       const rect = svg
-        .selectAll("svg")
-        .selectAll("g")
+        .selectAll(".graph-subdomain-group")
+        .selectAll(flat ? "rect" : "g")
         .data(function (d) {
           return parent._domains.get(d);
         });
@@ -1370,7 +1390,7 @@ document.head.appendChild(__vite_style__);
       }
       // The first fill has no previous values to interpolate.
       function cells(tag) {
-        const nodes = rect.select(tag);
+        const nodes = flat ? rect : rect.select(tag);
         return parent._completed
           ? nodes.transition().duration(options.animationDuration)
           : nodes;
@@ -2318,9 +2338,13 @@ document.head.appendChild(__vite_style__);
       ) {
         dayLabelWidth = options.cellSize + options.cellPadding;
       }
-      this.root
-        .transition()
-        .duration(options.animationDuration)
+      // Set the first layout before paint. Only later resizes have prior bounds.
+      function sized(selection) {
+        return parent._completed
+          ? selection.transition().duration(options.animationDuration)
+          : selection;
+      }
+      sized(this.root)
         .attr("width", function () {
           if (
             options.legendVerticalPosition === "middle" ||
@@ -2339,10 +2363,7 @@ document.head.appendChild(__vite_style__);
           }
           return graphHeight + legendHeight;
         });
-      this.root
-        .select(".graph")
-        .transition()
-        .duration(options.animationDuration)
+      sized(this.root.select(".graph"))
         .attr("y", function () {
           if (options.legendVerticalPosition === "top") {
             return legendHeight;
@@ -3029,11 +3050,16 @@ document.head.appendChild(__vite_style__);
           heatmap.highlight([calTodayDate, date]);
         },
         afterLoadData: function afterLoadData(timestamps) {
+          // UTC timestamps can fall on a neighboring local day. Keep one day
+          // of padding on both sides and recalculate the range on navigation.
+          const first = heatmap.getDomainKeys()[0] / 1000 - 86400;
+          const last = heatmap.getNextDomain().getTime() / 1000 + 86400;
           const results = {};
-          for (const timestamp_string in timestamps) {
-            const value = timestamps[timestamp_string];
-            const timestamp = parseInt(timestamp_string, 10);
-            results[timestamp + tzOffsetByTimestamp(timestamp)] = value;
+          for (const key in timestamps) {
+            const timestamp = parseInt(key, 10);
+            if (timestamp < first || timestamp >= last) continue;
+            results[timestamp + tzOffsetByTimestamp(timestamp)] =
+              timestamps[key];
           }
           return results;
         },
