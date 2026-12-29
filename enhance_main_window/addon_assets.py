@@ -1,9 +1,12 @@
 """Reuse versioned add-on scripts in the deck browser and overview."""
 
+import re
 from pathlib import Path
 
 from anki.hooks import wrap
 from aqt import appVersion, gui_hooks, mediasrv, mw
+
+from .htmlAndCss import js as _drag_script
 
 _ROOT = Path(__file__).parent.parent
 _SCRIPTS = (
@@ -12,6 +15,35 @@ _SCRIPTS = (
     "review_heatmap/web/d3.min.js",
     "review_heatmap/web/anki-review-heatmap.js",
 )
+_ADDON_URLS = frozenset(f"/_addons/{path}" for path in _SCRIPTS)
+_DECK_SCRIPTS = [
+    "js/webview.js",
+    "js/vendor/jquery.min.js",
+    "js/vendor/jquery-ui.min.js",
+    "js/deckbrowser.js",
+]
+
+
+def _defer_deck_drag(content):
+    """The enhanced header handles both deck and column drops at DOMContentLoaded."""
+    if content.js[:4] != _DECK_SCRIPTS:
+        return
+    if not _ADDON_URLS.issuperset(content.js[4:]):
+        return
+    header = f"<script>{_drag_script}</script>"
+    if header not in content.body:
+        return
+    # Other add-ons can use jQuery while the body is still being parsed.
+    rest = content.body.replace(header, "", 1)
+    if "$" in rest or "jQuery" in rest:
+        return
+    for src in re.findall(r"<script\b[^>]*\bsrc\s*=\s*([^\s>]+)", rest, re.IGNORECASE):
+        if src.strip("\"'") not in _ADDON_URLS:
+            return
+
+    for path in _DECK_SCRIPTS[1:3]:
+        content.head += f'<script defer src="/_anki/{path}"></script>'
+    del content.js[1:4]
 
 
 def _version(path: str) -> str:
@@ -23,6 +55,8 @@ def _version(path: str) -> str:
 
 
 def version_scripts(content, context):
+    if context is not None and context is getattr(mw, "deckBrowser", None):
+        _defer_deck_drag(content)
     if type(context).__name__ == "DeckBrowserBottomBar":
         context = getattr(context, "deck_browser", None)
     elif type(context).__name__ == "OverviewBottomBar":
