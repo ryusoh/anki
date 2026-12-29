@@ -167,7 +167,7 @@ def test_import_time_result_cannot_be_updated_by_swapping_the_function(manager, 
     assert addon.menu == addon.setup() == "old"
 
 
-def test_reloader_does_not_patch_itself(manager, tmp_path, monkeypatch):
+def test_partial_reloader_without_its_entry_point_requires_restart(manager, tmp_path, monkeypatch):
     from sync_addon_reload import reload
 
     directory = tmp_path / "sync_addon_reload"

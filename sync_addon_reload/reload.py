@@ -10,6 +10,7 @@ from types import ModuleType
 from typing import Any
 
 from .patch import PackagePatch, RestartRequired
+from .self_update import upgrade
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,7 @@ def _loaded(manager: Any) -> dict[str, dict[Path, ModuleType]]:
 class ReloadSession:
     def __init__(self, manager: Any) -> None:
         self.sources: dict[Path, bytes] = {}
+        self._warned: dict[str, dict[Path, bytes]] = {}
         for modules in _loaded(manager).values():
             for path in modules:
                 try:
@@ -63,27 +65,50 @@ class ReloadSession:
 
     def reload_changed(self, manager: Any) -> Result:
         result = Result()
-        for name, modules in _loaded(manager).items():
-            try:
-                if self._refresh(name, modules):
-                    result.updated.append(name)
-            except RestartRequired:
-                result.restart.append(name)
-            except Exception:
-                logger.exception("Unable to reload %s", name)
-                result.failed.append(name)
+        packages = _loaded(manager)
+        own = packages.pop(__package__, None)
+        active = self._process(__package__, own, manager, result) if own else self
+        for name, modules in packages.items():
+            active._process(name, modules, manager, result)
         return result
 
-    def _refresh(self, name: str, modules: dict[Path, ModuleType]) -> bool:
+    def _process(
+        self, name: str, modules: dict[Path, ModuleType], manager: Any, result: Result
+    ) -> ReloadSession:
+        sources: dict[Path, bytes] = {}
+        active = self
+        try:
+            sources = {path: path.read_bytes() for path in modules}
+            if name == __package__:
+                if any(
+                    path in self.sources and self.sources[path] != data
+                    for path, data in sources.items()
+                ):
+                    active = upgrade(manager, self, sources)
+                    result.updated.append(name)
+            elif self._refresh(name, modules, sources):
+                result.updated.append(name)
+            active._warned.pop(name, None)
+        except RestartRequired:
+            # A pending update must still be retried on the next manual Sync.
+            pending = {p: data for p, data in sources.items() if self.sources.get(p) != data}
+            if self._warned.get(name) != pending:
+                self._warned[name] = pending
+                result.restart.append(name)
+        except Exception:
+            logger.exception("Unable to reload %s", name)
+            result.failed.append(name)
+        return active
+
+    def _refresh(
+        self, name: str, modules: dict[Path, ModuleType], sources: dict[Path, bytes]
+    ) -> bool:
         patch = PackagePatch(sys.modules[name])
-        sources = {}
         script = None
-        for path, module in modules.items():
-            source = path.read_bytes()
+        for path, source in sources.items():
+            module = modules[path]
             old = self.sources.get(path)
             if old is not None and old != source:
-                if name == __package__:
-                    raise RestartRequired
                 if path.suffix == ".js":
                     _, cache = _CACHED_SCRIPTS[name]
                     if cache not in vars(module):
@@ -93,7 +118,6 @@ class ReloadSession:
                     script = (module, cache, source.decode("utf-8"))
                 else:
                     patch.prepare(module, old, source)
-            sources[path] = source
 
         changed = patch.apply(
             {modules[p]: data for p, data in sources.items() if p.suffix == ".py"}
