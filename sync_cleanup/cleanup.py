@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any
 
 from .chromium import ChromiumCleanup
-from .memory import MemoryReport
 
 
 class SyncCleanup:
@@ -45,7 +44,12 @@ class SyncCleanup:
 
         def collect() -> None:
             if self._pending is token and mw.col is not None:
-                report = MemoryReport(mw, lambda: self._pending is token and mw.col is not None)
+                # Load the platform-specific structures only when a report is needed.
+                from . import memory
+
+                report = memory.MemoryReport(
+                    mw, lambda: self._pending is token and mw.col is not None
+                )
                 mw.garbage_collect_now()
                 if not hasattr(self, "_chromium"):
                     self._chromium = ChromiumCleanup()

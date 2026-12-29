@@ -29,6 +29,15 @@ def sync_report(monkeypatch):
     return cleanup, mw, qt
 
 
+def test_pending_cleanup_uses_the_current_report_class(sync_report, monkeypatch):
+    cleanup, mw, qt = sync_report
+    report = Mock()
+    monkeypatch.setattr(memory, "MemoryReport", report)
+    mw.progress.single_shot.call_args.args[1]()
+    report.assert_called_once()
+    assert report.call_args.args[0] is mw
+
+
 def test_shows_net_reduction_after_python_and_chromium_finish(sync_report, monkeypatch):
     _, mw, qt = sync_report
     readings = Mock(side_effect=[100 << 20, 80 << 20, 102 << 20, 65 << 20])

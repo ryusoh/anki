@@ -71,6 +71,56 @@ class Renderer:
         assert render() == 10 + increment
 
 
+def test_optional_signature_edits_preserve_bound_callbacks_and_defaults(manager, tmp_path):
+    source = """\
+from __future__ import annotations
+class Cleanup:
+    def collect(self, mw: object, cache=[]) -> None:
+        return None
+"""
+    addon = manager.install("demo_signature", source)
+    session = ReloadSession(manager)
+    callback = addon.Cleanup().collect
+    cached = callback.__defaults__[0]
+    path = tmp_path / "demo_signature/__init__.py"
+    path.write_text(
+        source.replace(
+            "cache=[]) -> None", "cache=[], done: object | None = None, *, size=1) -> bool"
+        ).replace("return None", "return mw, cache, done, size")
+    )
+    assert session.reload_changed(manager).updated == ["demo_signature"]
+    assert callback(mw=3) == (3, [], None, 1)
+    assert callback(4, cached, "done", size=2) == (4, [], "done", 2)
+    assert callback(4)[1] is cached
+    assert callback.__annotations__ == {"mw": "object", "done": "object | None", "return": "bool"}
+    path.write_text(path.read_text().replace("size=1", "size=9, retry=False"))
+    assert session.reload_changed(manager).updated == ["demo_signature"]
+    assert callback(5)[-1] == 9 and callback(5)[1] is cached
+    assert callback.__kwdefaults__ == {"size": 9, "retry": False}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        "value, required, *, flag=True",
+        "value, *, flag",
+        "other, *, flag=True",
+        "value, /, *, flag=True",
+        "value",
+        "value, *, flag=True, unsafe=events.append(1)",
+    ],
+)
+def test_unsafe_signatures_leave_all_callbacks_intact(manager, tmp_path, params):
+    source = "events = []\ndef show(value, *, flag=True): return flag\ndef saved(): return 1"
+    addon = manager.install("demo_unsafe", source)
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_unsafe/__init__.py"
+    path.write_text(source.replace("value, *, flag=True", params).replace("return 1", "return 2"))
+    assert session.reload_changed(manager).restart == ["demo_unsafe"]
+    assert addon.show(value=3) is True and addon.saved() == 1
+    assert addon.events == []
+
+
 @pytest.mark.parametrize(
     "edit",
     [
@@ -708,3 +758,213 @@ item = Item()
     (tmp_path / "demo_runtime/__init__.py").write_text(updated)
     assert session.reload_changed(manager).restart == ["demo_runtime"]
     assert not hasattr(addon.item, "extra")
+
+
+class _Hook:
+    def __init__(self):
+        self._hooks = []
+
+    def append(self, callback):
+        self._hooks.append(callback)
+
+    def __call__(self, value):
+        for callback in self._hooks:
+            callback(value)
+
+
+@pytest.fixture
+def gui(monkeypatch):
+    hooks = SimpleNamespace(event=_Hook(), other=_Hook(), main_window_did_init=_Hook())
+    monkeypatch.setattr(sys.modules["aqt"], "gui_hooks", hooks)
+    return hooks
+
+
+def test_add_hooks_to_live_functions_and_new_bound_methods(manager, tmp_path, gui):
+    source = """\
+from aqt import gui_hooks
+class Worker:
+    def __init__(self):
+        self.events = []
+    def record(self, value):
+        self.events.append(value)
+worker = Worker()
+gui_hooks.event.append(worker.record)
+"""
+    addon = manager.install("demo_hooks", source)
+    original = gui.event._hooks[0]
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_hooks/__init__.py"
+    path.write_text(
+        source.replace(
+            "worker = Worker()",
+            "    def progress(self, value): self.record(value * 2)\nworker = Worker()",
+        )
+        + "def added(value): worker.record(value * 3)\n"
+        + "gui_hooks.event.append(added)\ngui_hooks.other.append(worker.progress)\n"
+    )
+    assert session.reload_changed(manager).updated == ["demo_hooks"]
+    assert gui.event._hooks == [original, addon.added]
+    assert gui.other._hooks == [addon.worker.progress]
+    assert not addon.worker.events
+    gui.event(5)
+    gui.other(5)
+    assert addon.worker.events == [5, 15, 10]
+    assert not session.reload_changed(manager).updated
+    path.write_text(path.read_text().replace("value * 2", "value * 4"))
+    assert session.reload_changed(manager).updated == ["demo_hooks"]
+    gui.other(3)
+    assert addon.worker.events == [5, 15, 10, 12]
+    assert len(gui.event._hooks) == 2 and len(gui.other._hooks) == 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "gui_hooks.other.append(wrong)",
+        "gui_hooks.event.append(added)",
+        "gui_hooks.other.append(lambda value: value)",
+        "gui_hooks.main_window_did_init.append(added)",
+        "buttons.append(added)",
+        "if True: gui_hooks.other.append(added)",
+    ],
+)
+def test_invalid_hook_edits_publish_nothing(manager, tmp_path, gui, bad):
+    source = "from aqt import gui_hooks\nbuttons = []\ndef label(): return 1\n"
+    addon = manager.install("demo_bad_hook", source)
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_bad_hook/__init__.py"
+    path.write_text(
+        source.replace("return 1", "return 2")
+        + "def added(value): pass\ndef wrong(): pass\ngui_hooks.event.append(added)\n"
+        + bad
+    )
+    assert session.reload_changed(manager).restart == ["demo_bad_hook"]
+    assert not gui.event._hooks and not gui.other._hooks and not addon.buttons
+    assert not hasattr(addon, "added") and addon.label() == 1
+
+
+def test_hook_append_failure_rolls_back_and_retries(manager, tmp_path, gui, monkeypatch):
+    source = "from aqt import gui_hooks\ndef label(value): return 1\n"
+    addon = manager.install("demo_rollback", source)
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_rollback/__init__.py"
+    path.write_text(
+        source.replace("return 1", "return 2")
+        + "gui_hooks.event.append(label)\ngui_hooks.other.append(label)"
+    )
+
+    def fail(callback):
+        gui.other._hooks.append(callback)
+        raise RuntimeError("could not register")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gui.other, "append", fail)
+        assert session.reload_changed(manager).failed == ["demo_rollback"]
+    assert not gui.event._hooks and not gui.other._hooks
+    assert addon.label(3) == 1
+    assert session.reload_changed(manager).updated == ["demo_rollback"]
+    assert gui.event._hooks == gui.other._hooks == [addon.label]
+    assert addon.label(3) == 2
+
+
+def test_hook_only_edit_uses_registered_callback_once(manager, tmp_path, gui):
+    source = "from aqt import gui_hooks\ndef record(value): return value\n"
+    addon = manager.install("demo_only_hook", source)
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_only_hook/__init__.py"
+    path.write_text(source + "gui_hooks.other.append(record)")
+    assert session.reload_changed(manager).updated == ["demo_only_hook"]
+    assert gui.other._hooks == [addon.record]
+    assert not session.reload_changed(manager).updated
+    path.write_text(source)
+    assert session.reload_changed(manager).restart == ["demo_only_hook"]
+    assert gui.other._hooks == [addon.record]
+
+
+def test_new_hook_checks_staged_defaults_not_the_old_signature(manager, tmp_path, gui):
+    source = "from aqt import gui_hooks\ndef record(value, size): return value * size\n"
+    addon = manager.install("demo_new_default", source)
+    callback = addon.record
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_new_default/__init__.py"
+    path.write_text(source.replace("size)", "size=2)") + "gui_hooks.event.append(record)")
+    assert session.reload_changed(manager).updated == ["demo_new_default"]
+    assert gui.event._hooks == [callback] and callback(4) == 8
+    path.write_text(path.read_text().replace("size=2", "size=3, *, offset=1"))
+    assert session.reload_changed(manager).updated == ["demo_new_default"]
+    assert callback(4) == 12 and gui.event._hooks == [callback]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("*args", "size=1, *args"),
+        ("**kwargs", "*, flag=True, **kwargs"),
+        ("value, *, flag", "value, *, flag, other"),
+        ("a, b=1", "b=1, a=2"),
+    ],
+)
+def test_signature_changes_cannot_steal_arguments(manager, tmp_path, old, new):
+    source = f"def record({old}): return 1"
+    addon = manager.install("demo_capture", source)
+    original = addon.record.__code__
+    session = ReloadSession(manager)
+    (tmp_path / "demo_capture/__init__.py").write_text(f"def record({new}): return 2")
+    assert session.reload_changed(manager).restart == ["demo_capture"]
+    assert addon.record.__code__ is original
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("gui_hooks.event", "gui_hooks.event"),
+        ("gui_hooks.event", "alias.event"),
+        ("gui_hooks.event", "aqt.gui_hooks.event"),
+        ("aqt.gui_hooks.event", "gui_hooks.event"),
+        ("event", "gui_hooks.event"),
+        ("gui_hooks.event", "gui_hooks.shared"),
+    ],
+)
+def test_hook_order_is_preserved_across_updates(manager, tmp_path, gui, old, new):
+    gui.shared = _Hook()
+    gui.shared._hooks = gui.event._hooks
+    source = (
+        "import aqt\nfrom aqt import gui_hooks, gui_hooks as alias\nevent = gui_hooks.event\n"
+        "def record(value): pass\ndef first(value): pass\n"
+    )
+    existing = f"{old}.append(record)"
+    addon = manager.install("demo_order", source + existing)
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_order/__init__.py"
+    path.write_text(source + f"{new}.append(first)\n" + existing)
+    assert session.reload_changed(manager).restart == ["demo_order"]
+    assert gui.event._hooks == [addon.record]
+    path.write_text(source + "alias.other.append(first)\n" + existing)
+    assert session.reload_changed(manager).updated == ["demo_order"]
+    assert gui.other._hooks == [addon.first]
+    assert gui.event._hooks == [addon.record]
+
+
+def test_new_hook_does_not_join_an_event_already_in_progress(manager, tmp_path, gui):
+    source = "from aqt import gui_hooks\ndef record(value): pass\n"
+    addon = manager.install("demo_busy", source)
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_busy/__init__.py"
+    path.write_text(source + "gui_hooks.event.append(record)")
+    outcomes = []
+    gui.event.append(lambda value: outcomes.append(session.reload_changed(manager)))
+    gui.event(4)
+    assert outcomes[0].restart == ["demo_busy"]
+    assert len(gui.event._hooks) == 1
+    assert session.reload_changed(manager).updated == ["demo_busy"]
+    assert gui.event._hooks[-1] is addon.record
+
+
+def test_method_default_does_not_capture_shadowed_module_constant(manager, tmp_path):
+    source = "LIMIT = 1\nclass View:\n    LIMIT = 3\n    def render(self): return 1"
+    addon = manager.install("demo_class_default", source)
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_class_default/__init__.py"
+    path.write_text(source.replace("self)", "self, n=LIMIT)").replace("return 1", "return n"))
+    assert session.reload_changed(manager).restart == ["demo_class_default"]
+    assert addon.View().render() == 1

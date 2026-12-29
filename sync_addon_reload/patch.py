@@ -15,7 +15,17 @@ from pathlib import Path
 from types import CodeType, FunctionType, ModuleType
 from typing import Any
 
-from .state import Factory, Migration, RestartRequired, helper_factory, literal, prepare_instances
+from .registrations import Hook, added_hooks, register
+from .signatures import check_signature, default_expressions, live_defaults
+from .state import (
+    Factory,
+    Migration,
+    RestartRequired,
+    helper_factory,
+    literal,
+    plain_class,
+    prepare_instances,
+)
 
 _REMOVED = object()
 _INITIALIZERS = {"__new__", "__init__", "__post_init__", "__init_subclass__"}
@@ -60,7 +70,7 @@ class Layout:
                 layout.collect_function(node.name, node)
                 continue
             if isinstance(node, ast.ClassDef) and not node.decorator_list:
-                for i, method in enumerate(node.body):
+                for method in node.body.copy():
                     if not isinstance(method, ast.FunctionDef) or method.decorator_list:
                         continue
                     if method.name == "__init__" and node.name not in layout.initializers:
@@ -68,7 +78,7 @@ class Layout:
                     if method.name in _INITIALIZERS:
                         continue
                     layout.collect_function(node.name + "." + method.name, method)
-                    node.body[i] = _header(method)
+                    node.body.remove(method)
             startup.append(node)
         if layout.imports.keys() & layout.constants.keys() or layout.functions.keys() & (
             layout.imports.keys() | layout.constants.keys()
@@ -182,6 +192,7 @@ def _annotations(node: ast.FunctionDef) -> dict[str, ast.expr]:
 @dataclass
 class PackagePatch:
     package: ModuleType
+    hooks: list[Hook] = field(default_factory=list)
     migrations: list[Migration] = field(default_factory=list)
     codes: dict[FunctionType, CodeType] = field(default_factory=dict)
     bindings: dict[Key, Any] = field(default_factory=dict)
@@ -191,6 +202,8 @@ class PackagePatch:
     added_sources: dict[Path, bytes] = field(default_factory=dict)
     new_annotations: dict[ModuleType, dict[str, ast.expr]] = field(default_factory=dict)
     postponed: set[ModuleType] = field(default_factory=set)
+    signatures: dict[Key, ast.FunctionDef] = field(default_factory=dict)
+    annotations: dict[FunctionType, dict[str, Any]] = field(default_factory=dict)
     defaults: dict[FunctionType, tuple[tuple[Any, ...], dict[str, Any]]] = field(
         default_factory=dict
     )
@@ -206,8 +219,7 @@ class PackagePatch:
                 self._replace_body(module, name + ".__init__", code)
                 # The startup comparison still checks the signature and the rest of the class.
                 init.body = previous.body
-        if ast.dump(before.startup) != ast.dump(after.startup):
-            raise RestartRequired
+        self.hooks.extend(added_hooks(module, before.startup, after.startup))
         self._compare(module, before, after, code, new)
 
     def _compare(
@@ -268,17 +280,41 @@ class PackagePatch:
         for name, node in after.functions.items():
             previous = before.functions.get(name)
             if previous is None:
-                if "." in name or name in vars(module) or getattr(node, "type_params", None):
+                if name in vars(module) or getattr(node, "type_params", None):
                     raise RestartRequired
-                self.bindings[module, name] = FunctionType(
-                    _definition(code, name), vars(module), name
-                )
+                self._add_function(module, name, code)
                 continue
             if ast.dump(previous) == ast.dump(node):
                 continue
-            if ast.dump(_header(previous)) != ast.dump(_header(node)) or name in startup_calls:
+            if name in startup_calls:
                 raise RestartRequired
+            if ast.dump(_header(previous)) != ast.dump(_header(node)):
+                if node.name.startswith("__") or getattr(node, "type_params", None):
+                    raise RestartRequired
+                check_signature(previous.args, node.args, _live_function(module, name))
+                self.signatures[module, name] = previous
             self._replace_body(module, name, code)
+
+    def _add_function(self, module: ModuleType, name: str, code: CodeType) -> None:
+        owner, _, member = name.rpartition(".")
+        if owner:
+            cls = vars(module)[owner]
+            plain_class(cls)
+            if (
+                cls.__module__ != module.__name__
+                or cls.__qualname__ != owner
+                or type.__subclasses__(cls)
+                or member.startswith("__")
+                or member in vars(cls)
+            ):
+                raise RestartRequired
+            code = _definition(code, owner)
+        body = _definition(code, member)
+        if body.co_freevars:
+            raise RestartRequired
+        function = FunctionType(body, vars(module), member)
+        function.__qualname__ = name
+        self.bindings[module, name] = function
 
     def _replace_body(self, module: ModuleType, name: str, code: CodeType) -> None:
         owner, _, member = name.rpartition(".")
@@ -415,14 +451,22 @@ class PackagePatch:
             self.bindings[module, "__annotations__"] = hints
         for name, node in layout.functions.items():
             new = name in changes
-            if not new and not self._affected(module, _header(node)):
+            previous = self.signatures.get((module, name))
+            if not new and not previous and not self._affected(module, _header(node)):
                 continue
+            owner = name.rpartition(".")[0]
+            if owner and _names(_header(node)) & vars(vars(module)[owner]).keys():
+                # A class body can resolve a different value than the module.
+                raise RestartRequired
             function = changes[name] if new else _live_function(module, name)
-            if new:
-                function.__annotations__ = {k: annotation(v) for k, v in _annotations(node).items()}
+            if new or previous:
+                self.annotations[function] = {
+                    k: annotation(v) for k, v in _annotations(node).items()
+                }
             elif any(self._affected(module, expr) for expr in _annotations(node).values()):
                 raise RestartRequired
-            self._set_defaults(module, function, node.args, scope, new)
+            old = None if new else (previous or node).args
+            self._set_defaults(module, function, node.args, scope, old)
 
     def _set_defaults(
         self,
@@ -430,19 +474,22 @@ class PackagePatch:
         function: FunctionType,
         args: ast.arguments,
         scope: dict[str, Any],
-        new: bool,
+        old: ast.arguments | None,
     ) -> None:
-        positional = list(function.__defaults__ or ())
-        keywords = dict(function.__kwdefaults__ or {})
-        for i, expr in enumerate(args.defaults):
-            if new:
-                positional.append(_value(expr, scope, self.bindings))
-            elif self._affected(module, expr):
-                positional[i] = _value(expr, scope, self.bindings)
-        for arg, kw in zip(args.kwonlyargs, args.kw_defaults):
-            if kw and (new or self._affected(module, kw)):
-                keywords[arg.arg] = _value(kw, scope, self.bindings)
-        self.defaults[function] = (tuple(positional), keywords)
+        existing = live_defaults(function)
+        before = default_expressions(old) if old else {}
+        values = {}
+        for name, expr in default_expressions(args).items():
+            if (
+                name in before
+                and ast.dump(before[name]) == ast.dump(expr)
+                and not self._affected(module, expr)
+            ):
+                values[name] = existing[name]
+            else:
+                values[name] = _value(expr, scope, self.bindings)
+        keywords = {arg.arg: values.pop(arg.arg) for arg in args.kwonlyargs if arg.arg in values}
+        self.defaults[function] = (tuple(values.values()), keywords)
 
     def _resolve_bindings(self, sources: dict[ModuleType, bytes]) -> None:
         self._follow_aliases(sources)
@@ -473,21 +520,27 @@ class PackagePatch:
         return helper_factory(cls, definition)
 
     def apply(self, sources: dict[ModuleType, bytes]) -> bool:
-        if self.imports or self.bindings or self.migrations:
+        if self.imports or self.bindings or self.migrations or self.signatures:
             self._resolve_bindings(sources)
 
         pending = prepare_instances(self.migrations, self._helper)
+        register(self.hooks, self.bindings, self.codes, self.defaults)
         for state, additions in pending:
             state.update(additions)
         sys.modules.update(self.added)
         for (module, name), value in self.bindings.items():
             if value is _REMOVED:
                 vars(module).pop(name, None)
+            elif "." in name:
+                owner, member = name.split(".")
+                setattr(vars(module)[owner], member, value)
             else:
                 vars(module)[name] = value
         for function, (defaults, keywords) in self.defaults.items():
             function.__defaults__ = defaults or None
             function.__kwdefaults__ = keywords or None
+        for function, hints in self.annotations.items():
+            function.__annotations__ = hints
         for function, code in self.codes.items():
             function.__code__ = code
-        return bool(self.bindings or self.codes)
+        return bool(self.bindings or self.codes or self.hooks)
