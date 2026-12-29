@@ -453,7 +453,7 @@ def test_dotted_imports_sharing_the_same_name_load_both_modules(manager, tmp_pat
     assert addon.label() == 3
 
 
-def test_constructor_change_keeps_existing_instances_on_the_previous_version(manager, tmp_path):
+def test_new_constructor_fields_reach_existing_instances_before_new_methods(manager, tmp_path):
     source = """\
 class SyncCleanup:
     def __init__(self):
@@ -468,16 +468,243 @@ def close(): cleanup.profile_closed()
     addon = manager.install("demo_cleanup", source)
     session = ReloadSession(manager)
     existing = addon.cleanup
+    existing.active = False
+    external = addon.SyncCleanup()
+    close = existing.profile_closed
     path = tmp_path / "demo_cleanup/__init__.py"
+    updated = source.replace(
+        "self.active = True", "self.active = True\n        self._chromium: list = []"
+    ).replace("self.active = False", "self.active = False\n        self._chromium.clear()")
+    path.write_text(updated + "def helper(): return 'new'")
+    result = session.reload_changed(manager)
+    assert result.updated == ["demo_cleanup"]
+    assert not result.restart and not result.failed
+    assert existing is addon.cleanup and not existing.active
+    assert existing._chromium == external._chromium == []
+    existing._chromium.append(1)
+    external._chromium.append(2)
+    close()
+    assert existing._chromium == [] and external._chromium == [2]
+    assert addon.SyncCleanup()._chromium == []
+    assert addon.helper() == "new"
+    assert not session.reload_changed(manager).updated
+    assert external._chromium == [2]
+
+
+def test_constructor_adds_loaded_helper_without_replaying_setup(manager, tmp_path):
+    source = """\
+from . import chromium
+registrations = []
+class Cleanup:
+    def __init__(self, hook):
+        self.hook = hook
+        self.active = False
+        hook.append(self.close)
+
+    def close(self):
+        self.active = False
+
+cleanup = Cleanup(registrations)
+"""
+    chrome = """\
+class ChromiumCleanup:
+    def __init__(self):
+        self._target: object = None
+        self.calls = []
+
+    def cancel(self):
+        self.calls.append('cancel')
+"""
+    addon = manager.install("demo_upgrade", source, **{"chromium.py": chrome})
+    session = ReloadSession(manager)
+    existing = addon.cleanup
+    existing.active = True
+    close = addon.registrations[0]
+    updated = "from .chromium import ChromiumCleanup\n" + source.replace(
+        "self.hook = hook", "self._chromium = ChromiumCleanup()\n        self.hook = hook"
+    ).replace("def close(self):", "def close(self):\n        self._chromium.cancel()")
+    path = tmp_path / "demo_upgrade/__init__.py"
+    path.write_text(updated)
+    assert session.reload_changed(manager).updated == ["demo_upgrade"]
+    assert existing.active and addon.registrations == [close]
+    assert type(existing._chromium) is addon.chromium.ChromiumCleanup
+    assert existing._chromium._target is None
+    close()
+    assert existing._chromium.calls == ["cancel"]
+    assert not existing.active
+    assert addon.Cleanup([])._chromium.calls == []
     path.write_text(
-        source.replace(
-            "self.active = True", "self.active = True\n        self._chromium = []"
-        ).replace("self.active = False", "self.active = False\n        self._chromium.clear()")
-        + "def helper(): return 'new'"
+        updated.replace("self.hook = hook", "self.queue = {}\n        self.hook = hook")
+    )
+    assert session.reload_changed(manager).updated == ["demo_upgrade"]
+    assert existing.queue == {} and existing._chromium.calls == ["cancel"]
+    assert addon.registrations == [close]
+
+
+def test_changed_scalar_initializer_only_affects_future_instances(manager, tmp_path):
+    source = """\
+class State:
+    def __init__(self):
+        self.count = 1
+        self.label: str = "old"
+
+state = State()
+"""
+    addon = manager.install("demo_defaults", source)
+    session = ReloadSession(manager)
+    addon.state.count = 8
+    path = tmp_path / "demo_defaults/__init__.py"
+    path.write_text(source.replace("1", "2").replace("old", "new"))
+    assert session.reload_changed(manager).updated == ["demo_defaults"]
+    assert vars(addon.state) == {"count": 8, "label": "old"}
+    assert vars(addon.State()) == {"count": 2, "label": "new"}
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "self.token = []",
+        "self.renamed = 1",
+        "pass",
+        "self.token = 1\n        events.append(self)",
+        "self.token = 1\n        self.extra = register()",
+        "self.token = 1\n        self.extra = Worker()",
+        "self.token = 1\n        self.extra = self.token + 1",
+        "self.token = 1\n        self.__private = []",
+        "self.token = 1\n        self.value = []",
+        "self.token = 1\n        self.extra = []\n        self.extra = 1",
+    ],
+)
+def test_unsafe_constructor_keeps_entire_package_unchanged(manager, tmp_path, edit):
+    source = """\
+events = []
+def register(): events.append(1)
+class Worker:
+    def __init__(self):
+        register()
+
+class State:
+    def __init__(self):
+        self.token = 1
+
+    def value(self): return 'old'
+
+state = State()
+"""
+    addon = manager.install("demo_reject", source)
+    session = ReloadSession(manager)
+    (tmp_path / "demo_reject/__init__.py").write_text(
+        source.replace("self.token = 1", edit).replace("old", "new") + "EXTRA = 5"
     )
     result = session.reload_changed(manager)
-    addon.close()
-    assert existing is addon.cleanup and not existing.active
-    assert result.restart == ["demo_cleanup"]
-    assert not result.updated and not hasattr(addon, "helper")
-    assert not hasattr(addon.SyncCleanup(), "_chromium")
+    assert result.restart == ["demo_reject"] and not result.updated
+    assert not addon.events and not hasattr(addon, "EXTRA")
+    assert addon.state.value() == "old"
+    assert vars(addon.state) == vars(addon.State()) == {"token": 1}
+
+
+@pytest.mark.parametrize(
+    "structure",
+    [
+        "class State:\n    __slots__ = ('token', 'extra')",
+        "class State:\n    extra = property(lambda self: 4)",
+        "class State:\n    __setattr__ = object.__setattr__",
+        "class Base: pass\nclass State(Base):",
+        "class Meta(type): pass\nclass State(metaclass=Meta):",
+    ],
+)
+def test_unsupported_instance_layout_requests_restart(manager, tmp_path, structure):
+    source = structure + "\n    def __init__(self):\n        self.token = 1\nstate = State()"
+    addon = manager.install("demo_slots", source)
+    session = ReloadSession(manager)
+    (tmp_path / "demo_slots/__init__.py").write_text(
+        source.replace("self.token = 1", "self.token = 1\n        self.extra = []")
+    )
+    assert session.reload_changed(manager).restart == ["demo_slots"]
+    assert addon.state.token == 1
+
+
+def test_one_instance_conflict_cancels_all_edits_then_retries(manager, tmp_path):
+    source = """\
+class State:
+    def __init__(self): pass
+    def value(self): return 'old'
+
+states = [State(), State()]
+"""
+    addon = manager.install("demo_collision", source)
+    session = ReloadSession(manager)
+    first, second = addon.states
+    second.pending = "mine"
+    (tmp_path / "demo_collision/__init__.py").write_text(
+        source.replace("pass", "self.pending = dict()").replace("'old'", "self.pending")
+    )
+    assert session.reload_changed(manager).restart == ["demo_collision"]
+    assert not hasattr(first, "pending") and second.pending == "mine"
+    assert first.value() == second.value() == "old"
+    assert not hasattr(addon.State(), "pending")
+    del second.pending
+    assert session.reload_changed(manager).updated == ["demo_collision"]
+    assert first.value() == second.value() == {}
+    assert first.value() is not second.value()
+
+
+def test_frozen_instances_cannot_be_missed_by_the_migration(manager, tmp_path, monkeypatch):
+    import gc
+
+    source = "class State:\n    def __init__(self): pass\nstate = State()"
+    addon = manager.install("demo_frozen", source)
+    session = ReloadSession(manager)
+    (tmp_path / "demo_frozen/__init__.py").write_text(source.replace("pass", "self.extra = 1"))
+    monkeypatch.setattr(gc, "get_freeze_count", lambda: 1)
+    assert session.reload_changed(manager).restart == ["demo_frozen"]
+    assert not hasattr(addon.state, "extra")
+
+
+def test_rejected_second_constructor_does_not_change_the_first_module(manager, tmp_path):
+    source = """\
+class State:
+    def __init__(self):
+        self.running = False
+
+state = State()
+"""
+    addon = manager.install("demo_batch", "from . import other\n" + source, **{"other.py": source})
+    session = ReloadSession(manager)
+    base = tmp_path / "demo_batch"
+    safe = source.replace("self.running = False", "self.items = []\n        self.running = False")
+    (base / "__init__.py").write_text("from . import other\n" + safe)
+    (base / "other.py").write_text(safe.replace("self.items = []", "self.items = open('missing')"))
+    assert session.reload_changed(manager).restart == ["demo_batch"]
+    assert not hasattr(addon.state, "items") and not hasattr(addon.State(), "items")
+    (base / "other.py").write_text(safe)
+    assert session.reload_changed(manager).updated == ["demo_batch"]
+    assert addon.state.items == addon.other.state.items == []
+
+
+@pytest.mark.parametrize("edit", ["signature", "subclass", "shadow", "nested"])
+def test_ambiguous_constructor_updates_request_restart(manager, tmp_path, edit):
+    source = """\
+def set(): raise AssertionError("unexpected call")
+
+class Item:
+    def __init__(self, queue=None):
+        self.queue = queue
+
+item = Item()
+"""
+    addon = manager.install("demo_runtime", source)
+    session = ReloadSession(manager)
+    updated = source.replace("self.queue = queue", "self.queue = queue\n        self.extra = []")
+    if edit == "signature":
+        updated = updated.replace("queue=None", "queue=None, required=True")
+    elif edit == "subclass":
+        derived = type("Child", (addon.Item,), {})()
+        assert derived.queue is None
+    elif edit == "shadow":
+        updated = updated.replace("self.extra = []", "self.extra = queue()")
+    elif edit == "nested":
+        updated = updated.replace("self.extra = []", "self.extra = [set()]")
+    (tmp_path / "demo_runtime/__init__.py").write_text(updated)
+    assert session.reload_changed(manager).restart == ["demo_runtime"]
+    assert not hasattr(addon.item, "extra")

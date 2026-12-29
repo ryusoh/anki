@@ -15,10 +15,7 @@ from pathlib import Path
 from types import CodeType, FunctionType, ModuleType
 from typing import Any
 
-
-class RestartRequired(Exception):
-    """The edit cannot be applied to the running objects."""
-
+from .state import Factory, Migration, RestartRequired, helper_factory, literal, prepare_instances
 
 _REMOVED = object()
 _INITIALIZERS = {"__new__", "__init__", "__post_init__", "__init_subclass__"}
@@ -30,13 +27,6 @@ class Import:
     source: str
     member: str | None = None
     submodules: tuple[str, ...] = ()
-
-
-def _literal(node: ast.expr) -> Any:
-    try:
-        return ast.literal_eval(node)
-    except (TypeError, ValueError):
-        raise RestartRequired from None
 
 
 def _names(tree: ast.AST) -> set[str]:
@@ -52,6 +42,7 @@ def _header(node: ast.FunctionDef) -> ast.FunctionDef:
 @dataclass
 class Layout:
     startup: ast.Module
+    initializers: dict[str, ast.FunctionDef] = field(default_factory=dict)
     functions: dict[str, ast.FunctionDef] = field(default_factory=dict)
     imports: dict[str, Import] = field(default_factory=dict)
     constants: dict[str, ast.expr] = field(default_factory=dict)
@@ -72,7 +63,8 @@ class Layout:
                 for i, method in enumerate(node.body):
                     if not isinstance(method, ast.FunctionDef) or method.decorator_list:
                         continue
-                    # Existing instances keep their original state after a method swap.
+                    if method.name == "__init__" and node.name not in layout.initializers:
+                        layout.initializers[node.name] = method
                     if method.name in _INITIALIZERS:
                         continue
                     layout.collect_function(node.name + "." + method.name, method)
@@ -127,7 +119,7 @@ class Layout:
         if not isinstance(target, ast.Name) or not target.id.isupper() or node.value is None:
             return False
         try:
-            _literal(node.value)
+            literal(node.value)
         except RestartRequired:
             return False
         self.constants[target.id] = node.value
@@ -175,7 +167,7 @@ def _value(expr: ast.expr, scope: dict[str, Any], bindings: dict[Key, Any]) -> A
             value = bindings.get((target, expr.attr), vars(target).get(expr.attr, _REMOVED))
             if value is not _REMOVED:
                 return value
-    return _literal(expr)
+    return literal(expr)
 
 
 def _annotations(node: ast.FunctionDef) -> dict[str, ast.expr]:
@@ -190,6 +182,7 @@ def _annotations(node: ast.FunctionDef) -> dict[str, ast.expr]:
 @dataclass
 class PackagePatch:
     package: ModuleType
+    migrations: list[Migration] = field(default_factory=list)
     codes: dict[FunctionType, CodeType] = field(default_factory=dict)
     bindings: dict[Key, Any] = field(default_factory=dict)
     imports: dict[Key, Import] = field(default_factory=dict)
@@ -206,6 +199,13 @@ class PackagePatch:
         code = compile(new, str(module.__file__), "exec", dont_inherit=True)
         before = Layout.parse(module, old)
         after = self.layouts[module] = Layout.parse(module, new)
+        for name, init in after.initializers.items():
+            previous = before.initializers.get(name)
+            if previous and ast.dump(previous) != ast.dump(init):
+                self.migrations.append(Migration.plan(vars(module)[name], previous, init))
+                self._replace_body(module, name + ".__init__", code)
+                # The startup comparison still checks the signature and the rest of the class.
+                init.body = previous.body
         if ast.dump(before.startup) != ast.dump(after.startup):
             raise RestartRequired
         self._compare(module, before, after, code, new)
@@ -234,11 +234,11 @@ class PackagePatch:
             old = before.constants.get(name)
             if old and ast.dump(old) == ast.dump(node):
                 continue
-            if old and vars(module).get(name) != _literal(old):
+            if old and vars(module).get(name) != literal(old):
                 raise RestartRequired
             if not old and name in vars(module):
                 raise RestartRequired
-            self.bindings[module, name] = _literal(node)
+            self.bindings[module, name] = literal(node)
 
     def _prepare_imports(
         self, module: ModuleType, before: Layout, after: Layout, new: bytes
@@ -454,10 +454,31 @@ class PackagePatch:
                 raise RestartRequired
             self._prepare_defaults(module, layout, changes)
 
+    def _helper(self, owner: type, name: str) -> Factory:
+        module = sys.modules[owner.__module__]
+        init = _live_function(module, owner.__name__ + ".__init__")
+        if name in self.codes[init].co_varnames:
+            raise RestartRequired
+        cls = self.bindings.get((module, name), vars(module).get(name, vars(builtins).get(name)))
+        if cls is list or cls is dict or cls is set or cls is tuple:
+            return cls
+        if type(cls) is not type:
+            raise RestartRequired
+        source = sys.modules.get(cls.__module__)
+        if source not in self.layouts or vars(source).get(cls.__name__) is not cls:
+            raise RestartRequired
+        definition = self.layouts[source].initializers.get(cls.__name__)
+        if not definition or _live_function(source, cls.__name__ + ".__init__") in self.codes:
+            raise RestartRequired
+        return helper_factory(cls, definition)
+
     def apply(self, sources: dict[ModuleType, bytes]) -> bool:
-        if self.imports or self.bindings:
+        if self.imports or self.bindings or self.migrations:
             self._resolve_bindings(sources)
 
+        pending = prepare_instances(self.migrations, self._helper)
+        for state, additions in pending:
+            state.update(additions)
         sys.modules.update(self.added)
         for (module, name), value in self.bindings.items():
             if value is _REMOVED:
