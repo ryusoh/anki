@@ -15,6 +15,7 @@ from pathlib import Path
 from types import CodeType, FunctionType, ModuleType
 from typing import Any
 
+from .records import Record, has_record_methods, prepare_records
 from .registrations import Hook, added_hooks, register
 from .signatures import check_signature, default_expressions, live_defaults
 from .state import (
@@ -69,9 +70,13 @@ class Layout:
             if isinstance(node, ast.FunctionDef) and not node.decorator_list:
                 layout.collect_function(node.name, node)
                 continue
-            if isinstance(node, ast.ClassDef) and not node.decorator_list:
+            if isinstance(node, ast.ClassDef) and (
+                not node.decorator_list or has_record_methods(module, node)
+            ):
                 for method in node.body.copy():
                     if not isinstance(method, ast.FunctionDef) or method.decorator_list:
+                        continue
+                    if node.decorator_list and method.name.startswith("__"):
                         continue
                     if method.name == "__init__" and node.name not in layout.initializers:
                         layout.initializers[node.name] = method
@@ -192,6 +197,7 @@ def _annotations(node: ast.FunctionDef) -> dict[str, ast.expr]:
 @dataclass
 class PackagePatch:
     package: ModuleType
+    records: list[Record] = field(default_factory=list)
     hooks: list[Hook] = field(default_factory=list)
     migrations: list[Migration] = field(default_factory=list)
     codes: dict[FunctionType, CodeType] = field(default_factory=dict)
@@ -219,6 +225,12 @@ class PackagePatch:
                 self._replace_body(module, name + ".__init__", code)
                 # The startup comparison still checks the signature and the rest of the class.
                 init.body = previous.body
+        records, added = prepare_records(
+            module, before, after, bool(code.co_flags & __future__.annotations.compiler_flag)
+        )
+        self.records.extend(records)
+        for name, cls in added.items():
+            self.bindings[module, name] = cls
         self.hooks.extend(added_hooks(module, before.startup, after.startup))
         self._compare(module, before, after, code, new)
 
@@ -306,6 +318,7 @@ class PackagePatch:
                 or type.__subclasses__(cls)
                 or member.startswith("__")
                 or member in vars(cls)
+                or member in vars(cls).get("__dataclass_fields__", {})
             ):
                 raise RestartRequired
             code = _definition(code, owner)
@@ -523,10 +536,18 @@ class PackagePatch:
         if self.imports or self.bindings or self.migrations or self.signatures:
             self._resolve_bindings(sources)
 
-        pending = prepare_instances(self.migrations, self._helper)
+        factories = {
+            id(plan.cls): plan.factories(self._helper) for plan in self.migrations if plan.fields
+        }
+        factories.update(
+            {id(record.owner): record.additions for record in self.records if record.additions}
+        )
+        pending = prepare_instances(factories)
         register(self.hooks, self.bindings, self.codes, self.defaults)
         for state, additions in pending:
             state.update(additions)
+        for record in self.records:
+            record.apply()
         sys.modules.update(self.added)
         for (module, name), value in self.bindings.items():
             if value is _REMOVED:
@@ -543,4 +564,4 @@ class PackagePatch:
             function.__annotations__ = hints
         for function, code in self.codes.items():
             function.__code__ = code
-        return bool(self.bindings or self.codes or self.hooks)
+        return bool(self.bindings or self.codes or self.hooks or self.records)

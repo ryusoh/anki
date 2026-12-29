@@ -156,10 +156,9 @@ class Migration:
 
 
 def prepare_instances(
-    plans: list[Migration], resolve: Callable[[type, str], Factory]
+    by_type: dict[int, dict[str, Factory]],
 ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """Include instances retained only by bound callbacks, timers or other add-ons."""
-    by_type = {id(plan.cls): plan.factories(resolve) for plan in plans if plan.fields}
     if not by_type:
         return []
     if gc.get_freeze_count():

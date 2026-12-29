@@ -968,3 +968,316 @@ def test_method_default_does_not_capture_shadowed_module_constant(manager, tmp_p
     path.write_text(source.replace("self)", "self, n=LIMIT)").replace("return 1", "return n"))
     assert session.reload_changed(manager).restart == ["demo_class_default"]
     assert addon.View().render() == 1
+
+
+def test_dataclass_update_preserves_instances_aliases_and_generated_methods(manager, tmp_path):
+    from dataclasses import asdict, fields, replace
+    from inspect import signature
+
+    source = """\
+from __future__ import annotations
+from dataclasses import dataclass, field
+
+@dataclass
+class Scan:
+    folder: str
+    files: dict[str, str] = field(default_factory=dict)
+    skipped: int = 0
+"""
+    addon = manager.install(
+        "demo_records",
+        "from .scan import Scan\nactive = Scan('old')",
+        **{"scan.py": source},
+    )
+    cls = addon.Scan
+    first, second = addon.active, cls("other", skipped=7)
+    files = first.files
+    files["a"] = "old"
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_records/scan.py"
+    edited = source.replace("skipped: int = 0", "skipped: int = 2") + """\
+    missing: set[str] = field(default_factory=set)
+    duplicates: dict[str, str] = field(default_factory=dict)
+    ready: bool = False
+"""
+    path.write_text(edited)
+    assert session.reload_changed(manager).updated == ["demo_records"]
+    assert cls is addon.Scan is addon.scan.Scan is type(first) is type(second)
+    assert first.files is files and first.skipped == 0 and second.skipped == 7
+    assert first.missing is not second.missing and first.duplicates is not second.duplicates
+    first.missing.add("b")
+    first.duplicates["c"] = "a"
+    fresh = cls("new")
+    assert fresh.skipped == 2 and not fresh.missing and not second.duplicates
+    assert asdict(first)["duplicates"] == {"c": "a"}
+    assert "missing={'b'}" in repr(first)
+    assert replace(first) == first and replace(first, ready=True) != first
+    names = ("folder", "files", "skipped", "missing", "duplicates", "ready")
+    assert tuple(signature(cls).parameters) == tuple(f.name for f in fields(cls)) == names
+    assert getattr(cls, "__match_args__", names) == names
+    assert cls.__annotations__["duplicates"] == "dict[str, str]"
+    assert not session.reload_changed(manager).updated
+    path.write_text(
+        edited.replace("ready: bool = False", "ready: bool = True") + "    size: int = 4\n"
+    )
+    assert session.reload_changed(manager).updated == ["demo_records"]
+    assert first.missing == {"b"} and first.size == 4 and not first.ready
+    assert cls("latest").ready is True
+
+
+def test_dataclass_edit_preserves_bound_methods_and_plain_annotations(manager, tmp_path):
+    from dataclasses import fields
+
+    source = """\
+import dataclasses as dc
+
+@dc.dataclass()
+class Result:
+    total: int = 0
+
+    def display(self):
+        return str(self.total)
+"""
+    addon = manager.install("demo_record_method", source)
+    item = addon.Result(8)
+    display = item.display
+    session = ReloadSession(manager)
+    source = source.replace(
+        "total: int = 0", "total: int = 0\n    labels: list[str] = dc.field(default_factory=list)"
+    ).replace("str(self.total)", "str(self.total) + ','.join(self.labels)")
+    (tmp_path / "demo_record_method/__init__.py").write_text(source)
+    assert session.reload_changed(manager).updated == ["demo_record_method"]
+    item.labels.append("a")
+    assert display() == "8a" and addon.Result().display() == "0"
+    assert fields(addon.Result)[1].type == list[str]
+
+
+def test_add_dataclasses_with_callbacks_without_replaying_startup(manager, tmp_path):
+    from dataclasses import FrozenInstanceError, asdict
+
+    source = "events = []\nevents.append('start')\ndef build(): return None\n"
+    addon = manager.install("demo_new_record", source)
+    build = addon.build
+    session = ReloadSession(manager)
+    updated = """\
+from dataclasses import dataclass, field
+
+@dataclass(frozen=True)
+class Key:
+    name: str
+
+@dataclass
+class Result:
+    count: int
+    items: list = field(default_factory=list)
+
+"""
+    path = tmp_path / "demo_new_record/__init__.py"
+    path.write_text(updated + source.replace("return None", "return Key('new'), Result(2)"))
+    assert session.reload_changed(manager).updated == ["demo_new_record"]
+    key, record = build()
+    assert key == addon.Key("new")
+    with pytest.raises(FrozenInstanceError):
+        key.name = "changed"
+    assert asdict(record) == {"count": 2, "items": []}
+    assert type(record).__module__ == addon.__name__
+    assert addon.events == ["start"]
+    path.write_text(
+        path.read_text().replace(
+            "items: list = field(default_factory=list)",
+            "items: list = field(default_factory=list)\n    size: int = 1",
+        )
+    )
+    assert session.reload_changed(manager).updated == ["demo_new_record"]
+    assert record.size == 1 and not session.reload_changed(manager).updated
+
+
+def test_dataclass_conflict_rolls_back_all_objects_callbacks_and_hooks(manager, tmp_path, gui):
+    from dataclasses import fields
+
+    source = """\
+from dataclasses import dataclass
+from aqt import gui_hooks
+@dataclass
+class Item:
+    name: str
+
+def report(value): return value.name
+"""
+    addon = manager.install("demo_record_rollback", source)
+    old = addon.Item("old")
+    conflict = addon.Item("other")
+    conflict.labels = ["mine"]
+    session = ReloadSession(manager)
+    updated = (
+        source.replace("import dataclass", "import dataclass, field")
+        .replace("name: str", "name: str\n    labels: list = field(default_factory=list)")
+        .replace("value.name", "value.labels")
+        + "gui_hooks.event.append(report)"
+    )
+    path = tmp_path / "demo_record_rollback/__init__.py"
+    path.write_text(updated)
+    assert session.reload_changed(manager).restart == ["demo_record_rollback"]
+    assert [f.name for f in fields(addon.Item)] == ["name"]
+    assert not gui.event._hooks and not hasattr(old, "labels")
+    assert addon.report(old) == "old" and conflict.labels == ["mine"]
+    del conflict.labels
+    assert session.reload_changed(manager).updated == ["demo_record_rollback"]
+    assert addon.report(old) == [] and old.labels is not conflict.labels
+    assert gui.event._hooks == [addon.report]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "a: int\n    b: int = 2\n    extra: int",
+        "a: int",
+        "a: int\n    extra: int = 3\n    b: int = 2",
+        "a: int\n    b: int",
+        "a: str\n    b: int = 2",
+        "a: int\n    b: int = 2\n    c: list = field(default_factory=make)",
+        "a: int\n    b: int = 2\n    c: int = make()",
+        "a: int\n    b: int = 2\n    c: int = field(default_factory=lambda: make())",
+        "a: int\n    b: int = 2\n    c: list = []",
+        "a: int\n    b: int = 2\n    c: int = 3\n    def __post_init__(self): make()",
+    ],
+)
+def test_unsafe_record_changes_do_not_publish_or_execute(manager, tmp_path, edit):
+    source = """\
+from dataclasses import dataclass, field
+events = []
+def make():
+    events.append("ran")
+    return []
+@dataclass
+class Item:
+    a: int
+    b: int = 2
+def report(): return "old"
+"""
+    addon = manager.install("demo_record_guard", source)
+    item = addon.Item(1)
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_record_guard/__init__.py"
+    path.write_text(source.replace("a: int\n    b: int = 2", edit).replace("old", "new"))
+    assert session.reload_changed(manager).restart == ["demo_record_guard"]
+    assert addon.events == [] and addon.report() == "old"
+    assert vars(item) == {"a": 1, "b": 2}
+    assert not session.reload_changed(manager).restart
+
+
+@pytest.mark.parametrize("kind", ["frozen", "subclass", "custom", "slots", "factory"])
+def test_special_dataclass_layouts_stay_pending(manager, tmp_path, kind):
+    source = """\
+from dataclasses import dataclass, field
+@dataclass
+class Item:
+    value: int = 0
+"""
+    if kind == "frozen":
+        source = source.replace("@dataclass", "@dataclass(frozen=True)")
+    elif kind == "subclass":
+        source += "class Derived(Item): pass\n"
+    elif kind == "custom":
+        source += "    def __init__(self): self.value = 1\n"
+    elif kind == "slots":
+        source = source.replace("@dataclass", "@dataclass(slots=True)")
+    elif kind == "factory":
+        source = source.replace("value: int = 0", "value: int = field(default=0, init=False)")
+    addon = manager.install("demo_special", source)
+    item = addon.Item()
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_special/__init__.py"
+    updated = source.replace("    value: int = field(default=0, init=False)", "    value: int = 0")
+    path.write_text(updated.replace("    value: int = 0", "    value: int = 0\n    extra: int = 3"))
+    assert session.reload_changed(manager).restart == ["demo_special"]
+    assert not hasattr(item, "extra")
+
+
+def test_dataclass_update_does_not_overwrite_runtime_class_state(manager, tmp_path):
+    source = "from dataclasses import dataclass\n@dataclass\nclass State:\n    value: int = 1\n"
+    addon = manager.install("demo_record_state", source)
+    session = ReloadSession(manager)
+    addon.State.value = 9
+    path = tmp_path / "demo_record_state/__init__.py"
+    path.write_text(source + "    revision: int = 2\n")
+    assert session.reload_changed(manager).restart == ["demo_record_state"]
+    assert addon.State.value == 9 and not hasattr(addon.State, "revision")
+
+
+@pytest.mark.parametrize(
+    ("extra_import", "declaration"),
+    [
+        ("from typing import ClassVar as Shared", "count: Shared[int] = 1"),
+        ("from dataclasses import InitVar as Input", "input: Input[int] = 2"),
+        ("", "data: int = 2\n    def data(self): return 3"),
+    ],
+)
+def test_special_fields_do_not_become_ordinary_instance_data(
+    manager, tmp_path, extra_import, declaration
+):
+    source = """\
+from __future__ import annotations
+from dataclasses import dataclass
+@dataclass
+class Item:
+    value: int = 1
+"""
+    addon = manager.install("demo_record_kind", source)
+    item = addon.Item()
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_record_kind/__init__.py"
+    path.write_text(
+        source.replace("@dataclass", extra_import + "\n@dataclass") + "    " + declaration + "\n"
+    )
+    assert session.reload_changed(manager).restart == ["demo_record_kind"]
+    assert vars(item) == {"value": 1}
+
+
+@pytest.mark.parametrize(
+    ("extra_import", "annotation"),
+    [
+        ("from typing import ClassVar as Shared", "Shared[int]"),
+        ("from dataclasses import InitVar as Input", "Input[int]"),
+        ("import typing as t", "t.ClassVar[int]"),
+    ],
+)
+def test_quoted_dataclass_markers_stay_out_of_live_instances(
+    manager, tmp_path, extra_import, annotation
+):
+    from dataclasses import fields
+    from inspect import signature
+
+    source = "from dataclasses import dataclass\n@dataclass\nclass Item:\n    value: int = 1\n"
+    addon = manager.install("demo_quoted", source)
+    item = addon.Item()
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_quoted/__init__.py"
+    path.write_text(extra_import + "\n" + source + f'    count: "{annotation}" = 2\n')
+    assert session.reload_changed(manager).restart == ["demo_quoted"]
+    assert not hasattr(item, "count")
+    assert [f.name for f in fields(addon.Item)] == ["value"]
+    assert list(signature(addon.Item).parameters) == ["value"]
+    path.write_text(source + '    parent: "Item" = None\n')
+    assert session.reload_changed(manager).updated == ["demo_quoted"]
+    assert item.parent is None and fields(addon.Item)[1].type == "Item"
+
+
+@pytest.mark.parametrize(
+    "shadow",
+    [
+        "def list(): return ['custom']\n",
+        "class Other:\n    pass\nlist = Other\n",
+    ],
+)
+def test_record_factory_must_not_assume_shadowed_list_is_builtin(manager, tmp_path, shadow):
+    source = (
+        "from dataclasses import dataclass, field\n@dataclass\nclass Item:\n    value: int = 0\n"
+    )
+    addon = manager.install("demo_record_factory", source)
+    item = addon.Item()
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_record_factory/__init__.py"
+    path.write_text(shadow + source + "    items: list = field(default_factory=list)\n")
+    assert session.reload_changed(manager).restart == ["demo_record_factory"]
+    assert not hasattr(item, "items")
