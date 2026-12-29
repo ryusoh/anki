@@ -1025,6 +1025,435 @@ class Scan:
     assert cls("latest").ready is True
 
 
+def test_reorder_insert_and_remove_fields_by_name_across_syncs(manager, tmp_path):
+    from dataclasses import asdict, fields, replace
+    from inspect import signature
+
+    source = """\
+from dataclasses import dataclass, field
+@dataclass
+class Item:
+    name: str
+    size: int = 1
+    tags: list = field(default_factory=list)
+    old: bool = False
+    def display(self): return self.name, self.old
+def make(): return Item('sample', size=3)
+"""
+    addon = manager.install("demo_order", source)
+    item = addon.make()
+    cls, display, tags = addon.Item, item.display, item.tags
+    tags.append("kept")
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_order/__init__.py"
+    updated = (
+        source.replace("    size: int = 1\n", "")
+        .replace(
+            "old: bool = False", "notes: dict = field(default_factory=dict)\n    size: int = 9"
+        )
+        .replace("self.old", "self.size")
+    )
+    path.write_text(updated)
+    assert session.reload_changed(manager).updated == ["demo_order"]
+    assert type(item) is cls is addon.Item and display() == ("sample", 3)
+    assert item.tags is tags and item.notes is not addon.make().notes
+    assert not hasattr(item, "old") and not hasattr(cls, "old")
+    assert asdict(item) == {"name": "sample", "tags": ["kept"], "notes": {}, "size": 3}
+    names = ("name", "tags", "notes", "size")
+    assert tuple(cls.__annotations__) == tuple(f.name for f in fields(cls)) == names
+    assert tuple(signature(cls).parameters) == getattr(cls, "__match_args__", names) == names
+    assert cls("another").size == 9 and replace(item) == item
+    path.write_text(updated.replace("    notes: dict = field(default_factory=dict)\n", ""))
+    assert session.reload_changed(manager).updated == ["demo_order"]
+    assert not hasattr(item, "notes") and item.tags is tags
+    assert not session.reload_changed(manager).updated
+
+
+def test_reordered_record_can_use_a_new_sibling_helper(manager, tmp_path):
+    source = """\
+from dataclasses import dataclass
+@dataclass
+class Item:
+    name: str
+    count: int
+def label(item): return item.name
+"""
+    addon = manager.install("demo_record_helper", source)
+    item = addon.Item("saved", 7)
+    label = addon.label
+    session = ReloadSession(manager)
+    root = tmp_path / "demo_record_helper"
+    helper = root / "helper.py"
+    helper.write_text("from . import Item\ndef render(item): return Item(item.name, item.count)\n")
+    (root / "__init__.py").write_text(
+        "from .helper import render\n"
+        + source.replace("name: str\n    count: int", "count: int\n    name: str").replace(
+            "return item.name", "return render(item)"
+        )
+    )
+    assert session.reload_changed(manager).restart == ["demo_record_helper"]
+    assert label(item) == "saved" and not hasattr(addon, "helper")
+    helper.write_text("def render(item): return str(item.count) + item.name\n")
+    assert session.reload_changed(manager).updated == ["demo_record_helper"]
+    assert label(item) == "7saved" and label(addon.Item(4, "fresh")) == "4fresh"
+
+
+def test_inherited_fields_refresh_unchanged_modules_and_live_descendants(manager, tmp_path):
+    from dataclasses import asdict, fields
+    from inspect import signature
+
+    base = """\
+from __future__ import annotations
+from dataclasses import dataclass, field
+@dataclass
+class Scan:
+    folder: str
+    notes: int = 0
+"""
+    child = """\
+from dataclasses import dataclass, field
+from .base import Scan as Parent
+events = []
+def plan():
+    events.append("created")
+    return []
+@dataclass
+class Unused(Parent):
+    "Unreferenced files."
+    changes: list = field(default_factory=plan)
+@dataclass
+class Detailed(Unused):
+    count: int = 1
+"""
+    addon = manager.install(
+        "demo_family",
+        "from .child import Unused, Detailed\nfrom .base import Scan\n"
+        "def build() -> Detailed: return Detailed('f', notes=8, count=4)\n",
+        **{"base.py": base, "child.py": child},
+    )
+    parent, child_cls = addon.Scan, addon.Unused
+    first, second, third = parent("a"), child_cls("b", notes=1), addon.build()
+    third.changes.append("saved")
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_family/base.py"
+    updated = base.replace(
+        "notes: int = 0", "seen: set = field(default_factory=set)\n    notes: int = 2"
+    )
+    path.write_text(updated)
+    assert session.reload_changed(manager).updated == ["demo_family"]
+    assert addon.child.events == ["created", "created"]
+    assert type(first) is parent is addon.child.Parent
+    assert type(second) is child_cls and isinstance(third, parent)
+    assert child_cls.__doc__ == "Unreferenced files."
+    assert first.seen is not second.seen and third.seen is not second.seen
+    assert (first.notes, second.notes, third.notes) == (0, 1, 8)
+    assert third.changes == ["saved"] and third.count == 4
+    assert fields(parent)[1] is fields(child_cls)[1] is fields(third)[1]
+    assert list(signature(addon.Detailed).parameters) == [
+        "folder",
+        "seen",
+        "notes",
+        "changes",
+        "count",
+    ]
+    assert child_cls("new").notes == 2 and addon.build().changes == []
+    assert list(child_cls.__annotations__) == ["changes"] and "notes" not in vars(child_cls)
+    path.write_text(base)
+    assert session.reload_changed(manager).updated == ["demo_family"]
+    assert not any(hasattr(obj, "seen") for obj in (first, second, third))
+    assert asdict(third) == {"folder": "f", "notes": 8, "changes": ["saved"], "count": 4}
+
+
+def test_switch_between_compatible_data_parents_is_reversible(manager, tmp_path, gui):
+    from dataclasses import fields
+
+    source = """\
+from dataclasses import dataclass
+from aqt import gui_hooks
+@dataclass
+class First:
+    count: int = 1
+@dataclass
+class Second:
+    count: int = 2
+@dataclass
+class Result(First):
+    total: int = 3
+def report(value): return value.total
+"""
+    addon = manager.install("demo_parent", source)
+    cls = addon.Result
+    item = cls()
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_parent/__init__.py"
+    updated = source.replace("Result(First)", "Result(Second)").replace(
+        "total: int = 3", "total: int = 4\n    extra: int = 5"
+    )
+    path.write_text(updated + "gui_hooks.main_window_did_init.append(report)\n")
+    assert session.reload_changed(manager).restart == ["demo_parent"]
+    assert cls.__base__ is addon.First and not hasattr(item, "extra")
+    path.write_text(updated)
+    assert session.reload_changed(manager).updated == ["demo_parent"]
+    assert type(item) is cls is addon.Result
+    assert isinstance(item, addon.Second) and not isinstance(item, addon.First)
+    assert fields(cls)[0] is fields(addon.Second)[0]
+    assert vars(item) == {"count": 1, "total": 3, "extra": 5}
+    assert vars(cls()) == {"count": 2, "total": 4, "extra": 5}
+    path.write_text(updated.replace("Result(Second)", "Result(First)"))
+    assert session.reload_changed(manager).updated == ["demo_parent"]
+    assert cls.__base__ is addon.First and cls().count == 1
+
+
+@pytest.mark.parametrize(
+    "consumer",
+    [
+        "Alias(1, 2)",
+        "Alias(*args)",
+        "Alias(**kwargs)",
+        "Alias(obsolete=2)",
+        "partial(Alias, 1, 2)",
+        "item.obsolete",
+        "getattr(item, 'obsolete')",
+        "getattr(item, key)",
+        "replace(item, obsolete=2)",
+        "type(item)(1, 2)",
+        "astuple(item)",
+    ],
+)
+def test_ambiguous_consumers_in_unchanged_modules_defer_the_entire_edit(
+    manager, tmp_path, consumer
+):
+    source = """\
+from dataclasses import dataclass
+@dataclass
+class Item:
+    first: int = 1
+    obsolete: int = 2
+    last: int = 3
+def label(): return 'old'
+"""
+    addon = manager.install(
+        "demo_consumers",
+        "from .data import Item as Alias, label\n"
+        f"def consume(item, key, *args, **kwargs): return {consumer}\n",
+        **{"data.py": source},
+    )
+    item = addon.Alias()
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_consumers/data.py"
+    path.write_text(source.replace("    obsolete: int = 2\n", "").replace("old", "new"))
+    assert session.reload_changed(manager).restart == ["demo_consumers"]
+    assert item.obsolete == 2 and addon.label() == "old"
+
+
+def test_aliased_replace_defers_removed_keywords_but_accepts_retained_ones(manager, tmp_path):
+    source = """\
+from dataclasses import dataclass
+@dataclass
+class Item:
+    size: int = 1
+    old: int = 0
+"""
+    consumer = """\
+from .data import Item
+from dataclasses import replace as clone
+def duplicate(item): return clone(item, old=2)
+"""
+    addon = manager.install("demo_clone", consumer, **{"data.py": source})
+    item = addon.Item()
+    session = ReloadSession(manager)
+    root = tmp_path / "demo_clone"
+    (root / "data.py").write_text(source.replace("    old: int = 0\n", ""))
+    assert session.reload_changed(manager).restart == ["demo_clone"]
+    assert addon.duplicate(item).old == 2 and item.old == 0
+    (root / "__init__.py").write_text(consumer.replace("old=2", "size=2"))
+    assert session.reload_changed(manager).updated == ["demo_clone"]
+    assert addon.duplicate(item).size == 2 and not hasattr(item, "old")
+
+
+@pytest.mark.parametrize("method", ["__init__", "__eq__", "__repr__"])
+def test_saved_generated_functions_defer_removal_until_released(manager, tmp_path, method):
+    source = """\
+from dataclasses import dataclass
+@dataclass
+class Item:
+    size: int = 1
+    old: int = 0
+"""
+    addon = manager.install("demo_saved_method", source)
+    item = addon.Item()
+    callbacks = [getattr(addon.Item, method)]
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_saved_method/__init__.py"
+    path.write_text(source.replace("    old: int = 0\n", ""))
+    assert session.reload_changed(manager).restart == ["demo_saved_method"]
+    assert item.old == 0 and callbacks[0] is getattr(addon.Item, method)
+    if method == "__repr__":
+        assert "old=0" in callbacks[0](item)
+    callbacks.clear()
+    assert session.reload_changed(manager).updated == ["demo_saved_method"]
+    assert not hasattr(item, "old")
+
+
+def test_live_data_and_retained_positional_calls_block_removal_until_safe(manager, tmp_path):
+    from functools import partial
+
+    source = """\
+from dataclasses import dataclass, field
+@dataclass
+class Base:
+    name: str
+    unused: list = field(default_factory=list)
+@dataclass
+class Child(Base):
+    size: int = 4
+"""
+    addon = manager.install("demo_discard", source)
+    first, second = addon.Base("a"), addon.Child("b")
+    second.unused.append("keep")
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_discard/__init__.py"
+    path.write_text(source.replace("    unused: list = field(default_factory=list)\n", ""))
+    assert session.reload_changed(manager).restart == ["demo_discard"]
+    assert first.unused == [] and second.unused == ["keep"]
+    second.unused.clear()
+    later = partial(addon.Child, "c", ["queued"])
+    assert not session.reload_changed(manager).updated
+    assert later().unused == ["queued"] and hasattr(first, "unused")
+    del later
+    assert session.reload_changed(manager).updated == ["demo_discard"]
+    assert not hasattr(first, "unused") and not hasattr(second, "unused")
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "value: str = 'different'",
+        "value: int",
+        "renamed: int = 1",
+        "value: int = 2\n    def extra(self): return 2",
+        "value: int = 2\n    def __init_subclass__(cls): events.append(1)",
+    ],
+)
+def test_incompatible_parent_switch_keeps_original_class(manager, tmp_path, other):
+    source = f"""\
+from dataclasses import dataclass
+events = []
+@dataclass
+class Base:
+    value: int = 1
+@dataclass
+class Other:
+    {other}
+@dataclass
+class Child(Base):
+    extra_value: int = 3
+"""
+    addon = manager.install("demo_incompatible", source)
+    item = addon.Child()
+    session = ReloadSession(manager)
+    (tmp_path / "demo_incompatible/__init__.py").write_text(
+        source.replace("Child(Base)", "Child(Other)")
+    )
+    assert session.reload_changed(manager).restart == ["demo_incompatible"]
+    assert type(item).__base__ is addon.Base and item.value == 1 and not addon.events
+
+
+@pytest.mark.parametrize(
+    "reason", ["shared_state", "other_addon", "external_module", "bound_callback", "override"]
+)
+def test_unsafe_removal_preserves_methods_and_every_live_instance(manager, tmp_path, reason):
+    source = """\
+from dataclasses import dataclass
+@dataclass
+class Item:
+    size: int = 1
+    old: int = 0
+def display(item): return item.old
+"""
+    addon = manager.install("demo_shared", source)
+    first, second = addon.Item(), addon.Item()
+    if reason == "shared_state":
+        first.__dict__ = second.__dict__
+    elif reason == "other_addon":
+        manager.install(
+            "demo_external", "from demo_shared import Item\ndef make(): return Item(2, 3)\n"
+        )
+    elif reason == "external_module":
+        manager.install(
+            "demo_external", "import demo_shared as api\ndef make(): return api.Item(2, 3)\n"
+        )
+    elif reason == "bound_callback":
+        callback = first.__repr__
+    else:
+        first.old = 5
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_shared/__init__.py"
+    path.write_text(source.replace("    old: int = 0\n", "").replace("item.old", "item.size"))
+    assert session.reload_changed(manager).restart == ["demo_shared"]
+    assert addon.display(second) == 0 and first.old == (5 if reason == "override" else 0)
+    if reason == "bound_callback":
+        assert "old=0" in callback()
+
+
+@pytest.mark.parametrize("edit", ["override", "new_method", "slots", "external", "required"])
+def test_unsafe_inherited_layout_stays_pending(manager, tmp_path, edit):
+    source = """\
+from dataclasses import dataclass
+@dataclass
+class Parent:
+    name: str
+@dataclass
+class Child(Parent):
+    size: int = 2
+"""
+    if edit == "override":
+        source += "    name: str = 'child'\n"
+    elif edit == "slots":
+        source += "    __slots__ = ('extra_slot',)\n"
+    elif edit == "required":
+        source = source.replace("size: int = 2", "size: int")
+    addon = manager.install("demo_unsafe_family", source)
+    if edit == "external":
+        manager.install(
+            "demo_foreign",
+            "from demo_unsafe_family import *\n@dataclass\nclass Foreign(Parent): pass\n",
+        )
+    first, second = addon.Parent("a"), addon.Child("b", 8)
+    session = ReloadSession(manager)
+    updated = source.replace("    name: str\n", "    name: str\n    added: int = 1\n")
+    if edit == "new_method":
+        updated += "    def added(self): return 1\n"
+    (tmp_path / "demo_unsafe_family/__init__.py").write_text(updated)
+    assert session.reload_changed(manager).restart == ["demo_unsafe_family"]
+    assert not hasattr(first, "added") and not hasattr(second, "added")
+
+
+def test_staging_descendants_never_invokes_a_custom_default(manager, tmp_path):
+    source = """\
+from dataclasses import dataclass
+events = []
+class Default:
+    def __repr__(self):
+        events.append("called")
+        return "default"
+@dataclass
+class Parent:
+    size: int = 1
+@dataclass
+class Child(Parent):
+    other: object = Default()
+"""
+    addon = manager.install("demo_defaults", source)
+    item = addon.Child()
+    addon.events.clear()
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_defaults/__init__.py"
+    path.write_text(source.replace("size: int = 1", "size: int = 1\n    extra: int = 3"))
+    assert session.reload_changed(manager).restart == ["demo_defaults"]
+    assert not addon.events and not hasattr(item, "extra")
+
+
 def test_dataclass_edit_preserves_bound_methods_and_plain_annotations(manager, tmp_path):
     from dataclasses import fields
 
@@ -1153,6 +1582,7 @@ def make():
 class Item:
     a: int
     b: int = 2
+def make_item(): return Item(1, 2)
 def report(): return "old"
 """
     addon = manager.install("demo_record_guard", source)
@@ -1181,7 +1611,10 @@ class Item:
     elif kind == "custom":
         source += "    def __init__(self): self.value = 1\n"
     elif kind == "slots":
-        source = source.replace("@dataclass", "@dataclass(slots=True)")
+        if sys.version_info >= (3, 10):
+            source = source.replace("@dataclass", "@dataclass(slots=True)")
+        else:
+            source = source.replace("class Item:", "class Item:\n    __slots__ = ('__dict__',)")
     elif kind == "factory":
         source = source.replace("value: int = 0", "value: int = field(default=0, init=False)")
     addon = manager.install("demo_special", source)

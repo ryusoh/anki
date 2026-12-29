@@ -15,7 +15,8 @@ from pathlib import Path
 from types import CodeType, FunctionType, ModuleType
 from typing import Any
 
-from .records import Record, has_record_methods, prepare_records
+from .record_calls import check_callers
+from .records import Record, complete_records, has_record_methods, prepare_records, switch_parents
 from .registrations import Hook, added_hooks, register
 from .signatures import check_signature, default_expressions, live_defaults
 from .state import (
@@ -413,6 +414,8 @@ class PackagePatch:
         if spec is None:
             raise RestartRequired
         module = importlib.util.module_from_spec(spec)
+        # Python 3.9 reads builtins from the module globals when a function runs.
+        vars(module)["__builtins__"] = vars(builtins)
         source = path.read_bytes()
         code = compile(source, str(path), "exec", dont_inherit=True)
         layout = Layout.parse(module, source)
@@ -539,12 +542,25 @@ class PackagePatch:
         factories = {
             id(plan.cls): plan.factories(self._helper) for plan in self.migrations if plan.fields
         }
-        factories.update(
-            {id(record.owner): record.additions for record in self.records if record.additions}
-        )
-        pending = prepare_instances(factories)
-        register(self.hooks, self.bindings, self.codes, self.defaults)
-        for state, additions in pending:
+        complete_records(self.records, sources)
+        if self.records:
+            added_modules = {
+                module: self.added_sources[Path(str(module.__file__))]
+                for module in self.added.values()
+            }
+            check_callers(self.records, {**sources, **added_modules})
+        removals = {}
+        for record in self.records:
+            if added := record.additions():
+                factories[id(record.owner)] = added
+            if removed := record.removals():
+                removals[id(record.owner)] = removed
+        pending = prepare_instances(factories, removals)
+        with switch_parents(self.records):
+            register(self.hooks, self.bindings, self.codes, self.defaults)
+        for state, additions, discarded in pending:
+            for name in discarded:
+                del state[name]
             state.update(additions)
         for record in self.records:
             record.apply()
