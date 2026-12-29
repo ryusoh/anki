@@ -115,6 +115,7 @@ root_packages = [
     "reflow_paragraphs",
     "deck_scoped_dupes",
     "add_cards_deck_sync",
+    "sync_addon_reload",
 ]
 
 [[tool.importlinter.contracts]]
@@ -151,6 +152,7 @@ modules = [
     "reflow_paragraphs",
     "deck_scoped_dupes",
     "add_cards_deck_sync",
+    "sync_addon_reload",
 ]
 
 
