@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "@jest/globals";
+import { describe, it, expect, beforeEach, jest } from "@jest/globals";
 import { JSDOM } from "jsdom";
 import fs from "fs";
 import path from "path";
@@ -55,6 +55,47 @@ describe("Heatmap hover tooltip HTML tags", () => {
       dom.window.close();
     }
   });
+
+  it.each([true, false])(
+    "paints data before the first frame and updates it with tooltip=%s",
+    (tooltip) => {
+      const calendar = new window.CalHeatMap();
+      const start = new window.Date(2024, 0, 1);
+      const timestamp = new window.Date(2024, 0, 15, 12).getTime() / 1000;
+      calendar.init({
+        start,
+        domain: "month",
+        subDomain: "day",
+        range: 1,
+        displayLegend: false,
+        legend: [1, 5],
+        tooltip,
+        subDomainTextFormat: tooltip ? null : (_, count) => count,
+        data: { [timestamp]: 4 },
+      });
+
+      const cell = document.querySelector(".graph-rect.q2");
+      expect(cell).not.toBeNull();
+      const group = cell.parentNode;
+      if (tooltip) {
+        expect(group.querySelector("title, text")).toBeNull();
+      } else {
+        expect(group.querySelector("title").textContent).toContain("4");
+        expect(group.querySelector("text").textContent).toBe("4");
+      }
+
+      calendar.update({ [timestamp]: 8 });
+      const clock = jest
+        .spyOn(window.Date, "now")
+        .mockReturnValue(Date.now() + 1000);
+      try {
+        window.d3.timer.flush();
+      } finally {
+        clock.mockRestore();
+      }
+      expect(cell.classList.contains("q3")).toBe(true);
+    },
+  );
 
   it("should render formatted bold tags as HTML rather than raw text", () => {
     // 2023-01-15 12:00:00 UTC (1673784000 seconds)
