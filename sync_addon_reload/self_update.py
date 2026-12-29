@@ -81,6 +81,8 @@ def upgrade(manager: Any, session: Any, files: dict[Path, bytes]) -> Any:
     # Never re-execute the entry point. Compatible edits retain callback identity.
     hooks = PackagePatch(package)
     hooks.prepare(package, session.sources[entry], files[entry])
+    if hooks.overrides or any(hook.removing for hook in hooks.hooks):
+        raise RestartRequired
 
     finder = _Sources(package, files)
     previous = _detach(package, finder.prefix)
@@ -91,6 +93,7 @@ def upgrade(manager: Any, session: Any, files: dict[Path, bytes]) -> Any:
         replacement.sources.update(session.sources)
         replacement.sources.update(files)
         replacement._warned.update(getattr(session, "_warned", {}))
+        replacement.installed.update(getattr(session, "installed", {}))
         try:
             signature(replacement.reload_changed).bind(manager)
             signature(replacement._process).bind("", {}, manager, engine.Result())

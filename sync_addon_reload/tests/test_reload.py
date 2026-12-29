@@ -541,6 +541,56 @@ def close(): cleanup.profile_closed()
     assert external._chromium == [2]
 
 
+def test_new_module_state_is_initialized_once_and_preserved(manager, tmp_path):
+    source = "events = []\nevents.append('startup')\ndef report(): return None\n"
+    addon = manager.install("demo_state", source)
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_state/__init__.py"
+    update = "_pending = False\ncache: dict = dict()\nqueue = []\nseen = set()\n" + source.replace(
+        "return None", "return _pending, cache, queue, seen"
+    )
+    path.write_text(update)
+    assert session.reload_changed(manager).updated == ["demo_state"]
+    assert addon.report() == (False, {}, [], set())
+    assert addon.__annotations__["cache"] is dict
+    cache = addon.cache
+    cache["saved"] = 1
+    addon._pending = True
+    assert not session.reload_changed(manager).updated
+    path.write_text(update + "last = None\n")
+    assert session.reload_changed(manager).updated == ["demo_state"]
+    assert addon.last is None and addon.cache is cache and addon.report()[0]
+    assert addon.events == ["startup"]
+    path.write_text(update.replace("_pending = False", "_pending = None") + "last = None\n")
+    assert session.reload_changed(manager).restart == ["demo_state"]
+    assert addon._pending is True
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "busy = False",
+        "extra = events.append('ran')",
+        "extra = set()",
+        "extra = dict()\nfrom collections import Counter as dict",
+        "extra = 2\nextra = 3",
+        "extra = 2\nimport os as extra",
+        "__getattr__ = None",
+        "extra = 2\nview = extra",
+    ],
+)
+def test_state_conflicts_reject_entire_update(manager, tmp_path, edit):
+    source = "events = []\nset = lambda: events.append('ran')\ndef report(): return 1\n"
+    addon = manager.install("demo_collision", source)
+    addon.busy = True
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_collision/__init__.py"
+    path.write_text(source.replace("return 1", "return 2") + edit)
+    assert session.reload_changed(manager).restart == ["demo_collision"]
+    assert addon.report() == 1 and addon.busy and not addon.events
+    assert not hasattr(addon, "extra")
+
+
 def test_constructor_adds_loaded_helper_without_replaying_setup(manager, tmp_path):
     source = """\
 from . import chromium
@@ -877,8 +927,77 @@ def test_hook_only_edit_uses_registered_callback_once(manager, tmp_path, gui):
     assert gui.other._hooks == [addon.record]
     assert not session.reload_changed(manager).updated
     path.write_text(source)
-    assert session.reload_changed(manager).restart == ["demo_only_hook"]
+    assert session.reload_changed(manager).updated == ["demo_only_hook"]
+    assert not gui.other._hooks and not session.reload_changed(manager).updated
+    path.write_text(source + "gui_hooks.other.append(record)")
+    assert session.reload_changed(manager).updated == ["demo_only_hook"]
     assert gui.other._hooks == [addon.record]
+
+
+def test_hook_removal_uses_identity_and_restores_order_on_failure(
+    manager, tmp_path, gui, monkeypatch
+):
+    class Foreign:
+        def __eq__(self, other):
+            raise AssertionError("hook removal compared callbacks")
+
+    first = Foreign()
+    gui.event.append(first)
+    source = """\
+from aqt import gui_hooks
+class Worker:
+    def handle(self, value): pass
+worker = Worker()
+def keep(value): pass
+def change(value): pass
+"""
+    remove = "gui_hooks.event.append(worker.handle)\n"
+    keep = "gui_hooks.event.append(keep)\n"
+    addon = manager.install("demo_detach", source + remove + keep)
+    other = addon.Worker().handle
+    gui.event.append(other)
+    before = gui.event._hooks.copy()
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_detach/__init__.py"
+    path.write_text(source + keep + "ready = True\ngui_hooks.other.append(change)")
+
+    def fail(callback):
+        raise RuntimeError("registration failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gui.other, "append", fail)
+        assert session.reload_changed(manager).failed == ["demo_detach"]
+    assert gui.event._hooks == before and not hasattr(addon, "ready")
+    assert session.reload_changed(manager).updated == ["demo_detach"]
+    assert gui.event._hooks == [first, addon.keep, other]
+    assert gui.other._hooks == [addon.change] and addon.ready
+
+
+@pytest.mark.parametrize("problem", ["gone", "duplicate", "dispatch", "reordered", "foreign"])
+def test_ambiguous_hook_removal_stays_pending(manager, tmp_path, gui, problem):
+    source = "from aqt import gui_hooks\ndef record(value): pass\ndef keep(value): pass\n"
+    record = "gui_hooks.event.append(record)\n"
+    keep = "gui_hooks.event.append(keep)\n"
+    addon = manager.install("demo_unsafe_remove", source + record + keep)
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_unsafe_remove/__init__.py"
+    path.write_text(source + keep + (record if problem == "reordered" else "") + "ready = True")
+    results = []
+    if problem == "gone":
+        gui.event._hooks.pop(0)
+    elif problem == "duplicate":
+        gui.event.append(addon.record)
+    elif problem == "foreign":
+        addon.record = gui.event._hooks[0] = lambda value: None
+    elif problem == "dispatch":
+        gui.event.append(lambda value: results.append(session.reload_changed(manager)))
+    before = gui.event._hooks.copy()
+    if problem == "dispatch":
+        gui.event(1)
+    else:
+        results.append(session.reload_changed(manager))
+    assert results[0].restart == ["demo_unsafe_remove"]
+    assert gui.event._hooks == before and not hasattr(addon, "ready")
 
 
 def test_new_hook_checks_staged_defaults_not_the_old_signature(manager, tmp_path, gui):
@@ -958,6 +1077,207 @@ def test_new_hook_does_not_join_an_event_already_in_progress(manager, tmp_path, 
     assert len(gui.event._hooks) == 1
     assert session.reload_changed(manager).updated == ["demo_busy"]
     assert gui.event._hooks[-1] is addon.record
+
+
+@pytest.fixture
+def deck_browser(tmp_path, monkeypatch):
+    def load(name, source):
+        path = tmp_path / (name + ".py")
+        path.write_text(source)
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, name, module)
+        spec.loader.exec_module(module)
+        return module
+
+    monkeypatch.setattr(sys.modules["aqt"], "appVersion", "25.02.5")
+    load(
+        "anki.hooks",
+        """\
+from functools import wraps
+def wrap(old, new, pos="after"):
+    @wraps(old)
+    def call(*args, **kwargs):
+        if pos == "around":
+            return new(*args, **kwargs, _old=old)
+        if pos == "before":
+            new(*args, **kwargs)
+            return old(*args, **kwargs)
+        old(*args, **kwargs)
+        return new(*args, **kwargs)
+    return call
+""",
+    )
+    return load(
+        "aqt.deckbrowser",
+        """\
+class DeckBrowser:
+    def _drawButtons(self):
+        self.calls.append("native")
+    def show(self, value=1):
+        self.calls.append(value)
+    @property
+    def title(self):
+        raise AssertionError("descriptor executed")
+""",
+    ).DeckBrowser
+
+
+_PANE = """\
+from anki.hooks import wrap
+from aqt import appVersion
+from aqt.deckbrowser import DeckBrowser
+_buttons_pending = False
+def draw_deck_buttons(browser, *, _old):
+    global _buttons_pending
+    _buttons_pending = True
+    browser.calls.append("patched")
+    _old(browser)
+"""
+_GUARD = """\
+if appVersion == "25.02.5":
+    _draw = getattr(DeckBrowser, "_drawButtons", None)
+    if getattr(_draw, "__module__", None) == "aqt.deckbrowser" and not hasattr(_draw, "__wrapped__"):
+        DeckBrowser._drawButtons = wrap(_draw, draw_deck_buttons, "around")
+"""
+
+
+def test_version_guarded_wrapper_installs_once_and_keeps_state(manager, tmp_path, deck_browser):
+    addon = manager.install("demo_pane", "events = []\nevents.append('start')\n")
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_pane/__init__.py"
+    original = deck_browser._drawButtons
+    browser = deck_browser()
+    browser.calls = []
+    path.write_text(path.read_text() + _PANE + _GUARD)
+    assert session.reload_changed(manager).updated == ["demo_pane"]
+    installed = deck_browser._drawButtons
+    assert installed.__wrapped__ is addon._draw is original
+    assert not addon._buttons_pending
+    browser._drawButtons()
+    assert browser.calls == ["patched", "native"] and addon._buttons_pending
+    assert not session.reload_changed(manager).updated
+    path.write_text(path.read_text().replace("patched", "changed"))
+    assert session.reload_changed(manager).updated == ["demo_pane"]
+    assert deck_browser._drawButtons is installed and addon._buttons_pending
+    browser._drawButtons()
+    assert browser.calls == ["patched", "native", "changed", "native"]
+    assert addon.events == ["start"]
+    without = path.read_text().replace(_GUARD, "")
+    path.write_text(without + "def retained(): return _draw\n")
+    assert session.reload_changed(manager).restart == ["demo_pane"]
+    assert deck_browser._drawButtons is installed and addon._draw is original
+    path.write_text(without)
+    assert session.reload_changed(manager).updated == ["demo_pane"]
+    assert deck_browser._drawButtons is original and not hasattr(addon, "_draw")
+
+
+def test_wrapper_and_hook_changes_roll_back_together(
+    manager, tmp_path, deck_browser, gui, monkeypatch
+):
+    source = "from aqt import gui_hooks\ndef record(value): pass\n"
+    addon = manager.install("demo_atomic", source + "gui_hooks.event.append(record)\n")
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_atomic/__init__.py"
+    path.write_text(source + _PANE + _GUARD + "gui_hooks.other.append(record)\n")
+    native = deck_browser._drawButtons
+
+    def fail(callback):
+        raise RuntimeError("unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gui.other, "append", fail)
+        assert session.reload_changed(manager).failed == ["demo_atomic"]
+    assert deck_browser._drawButtons is native
+    assert gui.event._hooks == [addon.record] and not gui.other._hooks
+    assert not hasattr(addon, "_draw") and not hasattr(addon, "_buttons_pending")
+    assert session.reload_changed(manager).updated == ["demo_atomic"]
+    assert not gui.event._hooks and gui.other._hooks == [addon.record]
+    assert deck_browser._drawButtons.__wrapped__ is native
+
+
+def test_cannot_uninstall_a_capture_used_by_a_sibling(manager, tmp_path, deck_browser):
+    source = _PANE + "from . import display\n"
+    addon = manager.install("demo_capture_user", source, **{"display.py": "def show(): pass\n"})
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_capture_user/__init__.py"
+    path.write_text(source + _GUARD)
+    assert session.reload_changed(manager).updated == ["demo_capture_user"]
+    active = deck_browser._drawButtons
+    sibling = path.with_name("display.py")
+    sibling.write_text("import demo_capture_user as pane\ndef show(): return pane._draw\n")
+    assert session.reload_changed(manager).updated == ["demo_capture_user"]
+    path.write_text(source)
+    assert session.reload_changed(manager).restart == ["demo_capture_user"]
+    assert deck_browser._drawButtons is active and addon.display.show() is active.__wrapped__
+
+
+@pytest.mark.parametrize("mode", ["before", "after", "replace"])
+def test_only_undo_our_own_method_assignment(manager, tmp_path, deck_browser, mode):
+    source = """\
+from aqt.deckbrowser import DeckBrowser
+from anki.hooks import wrap
+def render(self, value=1):
+    self.calls.append(value * 10)
+"""
+    addon = manager.install("demo_method", source)
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_method/__init__.py"
+    original = deck_browser.show
+    browser = deck_browser()
+    browser.calls = []
+    expr = "render" if mode == "replace" else f"wrap(DeckBrowser.show, render, '{mode}')"
+    path.write_text(source + "DeckBrowser.show = " + expr)
+    assert session.reload_changed(manager).updated == ["demo_method"]
+    browser.show(value=3)
+    assert browser.calls == {"before": [30, 3], "after": [3, 30], "replace": [30]}[mode]
+    installed = deck_browser.show
+    path.write_text(source)
+    foreign = deck_browser.show = lambda self: None
+    assert session.reload_changed(manager).restart == ["demo_method"]
+    assert deck_browser.show is foreign
+    deck_browser.show = installed
+    assert session.reload_changed(manager).updated == ["demo_method"]
+    assert deck_browser.show is original and addon.render is not original
+
+
+@pytest.mark.parametrize(
+    "problem",
+    ["foreign", "wrapped", "version", "guard", "method", "signature", "no_old", "alias", "twice"],
+)
+def test_unsafe_wrapper_never_publishes_state_or_hooks(
+    manager, tmp_path, deck_browser, gui, problem
+):
+    source = "from aqt import gui_hooks\ndef record(value): pass\ngui_hooks.event.append(record)\n"
+    addon = manager.install("demo_protected", source)
+    session = ReloadSession(manager)
+    path = tmp_path / "demo_protected/__init__.py"
+    update = source.split("gui_hooks.event")[0] + _PANE + _GUARD
+    if problem == "foreign":
+        deck_browser._drawButtons = lambda self: None
+    elif problem == "wrapped":
+        deck_browser._drawButtons.__wrapped__ = lambda self: None
+    elif problem == "version":
+        update = update.replace("25.02.5", "25.02.4")
+    elif problem == "guard":
+        update = update.replace("not hasattr", "hasattr")
+    elif problem == "method":
+        update = update.replace("_drawButtons", "title")
+    elif problem == "signature":
+        update = update.replace("browser, *", "browser, required, *")
+    elif problem == "no_old":
+        update = update.replace(", *, _old", "")
+    elif problem == "alias":
+        addon._draw = object()
+    else:
+        update += (
+            'DeckBrowser._drawButtons = wrap(DeckBrowser._drawButtons, draw_deck_buttons, "around")'
+        )
+    path.write_text(update)
+    before = deck_browser._drawButtons
+    assert session.reload_changed(manager).restart == ["demo_protected"]
+    assert deck_browser._drawButtons is before and gui.event._hooks == [addon.record]
+    assert not hasattr(addon, "_buttons_pending") and not hasattr(addon, "draw_deck_buttons")
 
 
 def test_method_default_does_not_capture_shadowed_module_constant(manager, tmp_path):

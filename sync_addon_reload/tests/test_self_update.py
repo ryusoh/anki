@@ -128,6 +128,20 @@ def test_hook_registration_edits_stay_pending_without_repeated_warnings(installe
     assert click() == ""
 
 
+def test_self_update_cannot_uninstall_its_sync_handler(installed):
+    root, package, _, _, click = installed
+    session = package._session
+    entry = root / "__init__.py"
+    source = entry.read_text()
+    entry.write_text(
+        source.replace("gui_hooks.webview_did_receive_js_message.append(on_message)", "")
+    )
+    assert "次回" in click()
+    assert package._session is session and click() == ""
+    entry.write_text(source.replace("再読み込みしました", "updated"))
+    assert "updated" in click()
+
+
 @pytest.mark.parametrize(
     ("statement", "label"),
     [
