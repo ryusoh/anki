@@ -45,6 +45,8 @@ const lastYear = currentYear - 1;
 
 const currentYearEndOffset = daysBetween(today, new Date(currentYear, 11, 31));
 const nextYearStartOffset = daysBetween(today, new Date(nextYear, 0, 1));
+const jan1Tooltip =
+  nextYearStartOffset === 1 ? "Tomorrow" : `+${nextYearStartOffset}d`;
 const nextYearEndOffset = daysBetween(today, new Date(nextYear, 11, 31));
 
 // Keep the sparse hole away from boundaries used in min/max assertions.
@@ -227,10 +229,7 @@ test("tooltip title: calendar next-year window shows +XXXd offsets, not the date
 
   const title = getLastConfig().options.plugins.tooltip.callbacks.title;
   const jan1Label = isoDate(new Date(nextYear, 0, 1));
-  assert.strictEqual(
-    title([{ label: jan1Label, dataIndex: 0 }]),
-    `+${nextYearStartOffset}d`,
-  );
+  assert.strictEqual(title([{ label: jan1Label, dataIndex: 0 }]), jan1Tooltip);
   assert.strictEqual(
     title([{ label: isoDate(new Date(nextYear, 0, 11)), dataIndex: 10 }]),
     `+${nextYearStartOffset + 10}d`,
@@ -247,8 +246,10 @@ test("tooltip title: calendar window starting today uses Today/Tomorrow like dur
   const { parseRangeSpec } = await import("../js/utils/timeRange.js");
   global.document = makeDomMock();
 
-  const spec = parseRangeSpec(String(currentYear));
-  const data = getFutureDueData(String(currentYear));
+  // Include all three tooltip days even on December 30 and 31.
+  const range = `${currentYear}:${nextYear}`;
+  const spec = parseRangeSpec(range);
+  const data = getFutureDueData(range);
   renderFutureDueChart(data, false, undefined, spec);
 
   const title = getLastConfig().options.plugins.tooltip.callbacks.title;
@@ -274,7 +275,7 @@ test("tooltip title: multiple calendar items join with newline", async () => {
       { label: "x", dataIndex: 0 },
       { label: "y", dataIndex: 1 },
     ]),
-    `+${nextYearStartOffset}d\n+${nextYearStartOffset + 1}d`,
+    `${jan1Tooltip}\n+${nextYearStartOffset + 1}d`,
   );
 });
 
