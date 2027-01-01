@@ -149,8 +149,43 @@ def decks_of_note(db, note_id: int) -> List[int]:
     return [row[0] for row in rows]
 
 
+def index_row(db, nid):
+    """Read the stored first field and the cache version in one statement."""
+    return db.first(
+        "SELECT total_changes(), data_version, mid, "
+        "substr(flds, 1, instr(flds || char(31), char(31)) - 1) "
+        "FROM notes, pragma_data_version WHERE notes.id = ?",
+        nid,
+    )
+
+
+def refresh_saved_note(db, cache, nid, before):
+    """Anki 25.02.5 writes the note and collection mtime on a plain edit."""
+    (state, scope), index = cache
+    if before[:2] != state:
+        return
+    after = index_row(db, nid)
+    if not after or after[0] != before[0] + 2 or after[1] != before[1]:
+        return
+    if before[2:] != after[2:]:
+        old_key = strip_for_compare(before[3], case_insensitive=True)
+        old_rows = index.get(old_key, [])
+        # With no card changes, membership in this deck scope is unchanged.
+        if (nid, before[2]) in old_rows:
+            new_key = strip_for_compare(after[3], case_insensitive=True)
+            index = index.copy()
+            remaining = [row for row in old_rows if row[0] != nid]
+            if remaining:
+                index[old_key] = remaining
+            else:
+                del index[old_key]
+            index[new_key] = [*index.get(new_key, []), (nid, after[2])]
+    if db._deck_scoped_dupes_index is cache:
+        db._deck_scoped_dupes_index = ((after[:2], scope), index)
+
+
 def _casefold_index(db, dids: Set[int]) -> dict[str, list[tuple[int, int]]]:
-    """Keep one deck scope on this collection's DBProxy until a local or external write."""
+    """Reuse one deck scope while its recorded database version still matches."""
     state = db.first("SELECT total_changes(), data_version FROM pragma_data_version")
     key = (state, frozenset(dids))
     cached = getattr(db, "_deck_scoped_dupes_index", None)

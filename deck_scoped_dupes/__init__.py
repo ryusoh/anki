@@ -37,8 +37,10 @@ deck names whose comparisons ignore letter case, subdecks included
 
 from __future__ import annotations
 
+from anki.collection import Collection  # type: ignore
+from anki.hooks import wrap  # type: ignore
 from anki.notes import Note  # type: ignore
-from aqt import gui_hooks  # type: ignore
+from aqt import appVersion, gui_hooks  # type: ignore
 
 from . import core
 
@@ -226,6 +228,34 @@ def find_dupes_in_current_deck(browser):
         return
     browser.search_for("nid:" + ",".join(str(nid) for nid in nids))
 
+
+def _update_note(col, note, skip_undo_entry=False, *, _old):
+    """Keep a warm duplicate index across a single editor save."""
+    db = col.db
+    cache = getattr(db, "_deck_scoped_dupes_index", None)
+    if not cache:
+        return _old(col, note, skip_undo_entry)
+    nid = note.id
+    try:
+        before = core.index_row(db, nid)
+    except Exception:
+        before = None
+    changes = _old(col, note, skip_undo_entry)
+    if before and col.db is db and note.id == nid and changes.note and not changes.card:
+        try:
+            core.refresh_saved_note(db, cache, nid, before)
+        except Exception:
+            # A failed cache refresh must never turn a successful save into an error.
+            db._deck_scoped_dupes_index = None
+    return changes
+
+
+if appVersion == "25.02.5":
+    _save = getattr(Collection, "update_note", None)
+    if getattr(_save, "__module__", None) == "anki.collection" and not hasattr(
+        _save, "__wrapped__"
+    ):
+        Collection.update_note = wrap(_save, _update_note, "around")
 
 _patch_note()
 _patch_editor()

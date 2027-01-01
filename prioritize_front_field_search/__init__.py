@@ -93,6 +93,19 @@ def _fetch_front_fields(col, all_sorted_ids, is_notes_mode):
     return note_data
 
 
+def _search_fronts(context, col, ids, notes_mode):
+    """Consume field zero from highlight_search_matches when available."""
+    shared = getattr(context, "__dict__", {}).pop("_anki_search_fronts", None)
+    if shared and shared[0] is col and shared[1:3] == (notes_mode, context.search):
+        if _all_models_front_at_zero(col):
+            fronts = shared[3]
+            missing = [item for item in ids if item not in fronts]
+            if missing:
+                fronts.update(_fetch_first_fields_fast(col, missing, notes_mode))
+            return fronts
+    return _fetch_front_fields(col, ids, notes_mode)
+
+
 def on_browser_did_search(search_context):
     """
     Hook to perform two-tiered reordering of search results:
@@ -123,7 +136,7 @@ def on_browser_did_search(search_context):
         is_notes_mode = search_context.browser.table.is_notes_mode()
 
         # Fetch Front field data for all initially matched items
-        note_data = _fetch_front_fields(col, all_sorted_ids, is_notes_mode)
+        note_data = _search_fronts(search_context, col, all_sorted_ids, is_notes_mode)
 
         scorer = make_front_scorer(terms)
         score_cache: dict[str, int] = {}
