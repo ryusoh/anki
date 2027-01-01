@@ -526,8 +526,13 @@ def browser_menus():
     def update_title_wrapper(browser):
         """Enable/disable AwesomeTTS menu items upon selection."""
 
-        enabled = bool(browser.form.tableView.selectionModel().selectedRows())
-        for action in browser.findChildren(gui.Action):
+        # The menu bar owns both actions, including in Browsers open before a reload.
+        actions = getattr(browser, "_awesome_tts_actions", None)
+        if actions is None:
+            actions = browser.form.menubar.findChildren(gui.Action)
+            browser._awesome_tts_actions = actions
+        enabled = bool(browser.table.len_selection())
+        for action in actions:
             action.setEnabled(enabled)
 
     anki.hooks.addHook(

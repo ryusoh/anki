@@ -54,6 +54,63 @@ def test_updates_imported_callback_in_place_without_repeating_startup(manager, t
     assert session.reload_changed(manager).updated == []
 
 
+@pytest.fixture
+def browser_menu(manager, tmp_path, monkeypatch):
+    # Anki's wrap() keeps the nested function from startup alive.
+    for name in list(sys.modules):
+        if name.partition(".")[0] == "awesome_tts":
+            monkeypatch.delitem(sys.modules, name)
+    source = """\
+def browser_menus():
+    def update_title_wrapper(browser):
+        return browser.findChildren()
+    return update_title_wrapper
+"""
+    addon = manager.install(
+        "awesome_tts",
+        "from . import awesometts\ninstalled = awesometts.browser_menus()\n",
+        **{"awesometts/__init__.py": source},
+    )
+    session = ReloadSession(manager)
+    path = tmp_path / "awesome_tts/awesometts/__init__.py"
+
+    def sync(edit):
+        path.write_text(edit)
+        return session.reload_changed(manager)
+
+    return addon, source, sync
+
+
+def test_sync_updates_awesome_tts_callback_already_wrapped_at_startup(browser_menu):
+    addon, source, sync = browser_menu
+    callback = addon.installed
+    browser = SimpleNamespace(findChildren=lambda: "slow", actions="fast")
+    assert callback(browser) == "slow"
+    edit = source.replace("browser.findChildren()", "browser.actions")
+    assert sync(edit).updated == ["awesome_tts"]
+    assert addon.installed is callback and callback(browser) == "fast"
+    assert sync(edit).updated == []
+    assert sync(source).updated == ["awesome_tts"]
+    assert callback(browser) == "slow"
+
+
+@pytest.mark.parametrize("problem", ["signature", "ambiguous", "setup"])
+def test_unsafe_browser_menu_reload_keeps_the_original_callback(browser_menu, problem):
+    addon, source, sync = browser_menu
+    factory = addon.awesometts.browser_menus
+    original = factory.__code__
+    edit = source.replace("browser.findChildren()", "browser.actions")
+    if problem == "signature":
+        edit = edit.replace("wrapper(browser)", "wrapper(browser, required)")
+    elif problem == "ambiguous":
+        addon.another_callback = factory()
+    else:
+        edit = edit.replace("return update_title_wrapper", "return None")
+    assert sync(edit).restart == ["awesome_tts"]
+    assert factory.__code__ is original
+    assert addon.installed(SimpleNamespace(findChildren=lambda: "slow")) == "slow"
+
+
 def test_bound_method_keeps_instance_state_and_accepts_repeated_edits(manager, tmp_path):
     source = """\
 class Renderer:
