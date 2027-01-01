@@ -259,3 +259,38 @@ def test_on_browser_did_search_deduplicates_duplicate_front_texts(mock_aqt, monk
     assert search_context.ids == [102, 103, 101]
     # "match" should be scored only once despite appearing on two cards
     assert calls.count("match") == 1
+
+
+def test_reuses_fronts_only_for_the_same_search_and_fetches_missing_rows(mock_aqt):
+    ctx = MagicMock()
+    ctx.search = "hello"
+    ctx.ids = [1, 2, 3]
+    col = ctx.browser.col
+    ctx.browser.table.is_notes_mode.return_value = True
+    col.models.all.return_value = [{"flds": [{"name": "Front", "ord": 0}]}]
+    ctx._anki_search_fronts = (col, True, "hello", {1: "no", 2: "hello"})
+    col.db.all.return_value = [(3, "hello world")]
+    mock_aqt.on_browser_did_search(ctx)
+    assert ctx.ids == [2, 3, 1]
+    assert len(col.db.all.call_args_list) == 1
+    assert "in (3)" in col.db.all.call_args.args[0]
+    assert "_anki_search_fronts" not in vars(ctx)
+    col.db.all.reset_mock()
+    ctx._anki_search_fronts = (col, False, "hello", {1: "hello"})
+    mock_aqt.on_browser_did_search(ctx)
+    assert "in (2,3,1)" in col.db.all.call_args.args[0]
+
+
+def test_search_handoff_preserves_nonzero_front_ordinal(mock_aqt):
+    ctx = MagicMock()
+    ctx.search = "hello"
+    ctx.ids = [1, 2]
+    col = ctx.browser.col
+    ctx.browser.table.is_notes_mode.return_value = True
+    model = {"flds": [{"name": "Back", "ord": 0}, {"name": "Front", "ord": 1}]}
+    col.models.all.return_value = [model]
+    col.models.get.return_value = model
+    col.db.all.return_value = [(1, 10, "hello\x1fother"), (2, 10, "other\x1fhello")]
+    ctx._anki_search_fronts = (col, True, "hello", {1: "hello", 2: "other"})
+    mock_aqt.on_browser_did_search(ctx)
+    assert ctx.ids == [2, 1]

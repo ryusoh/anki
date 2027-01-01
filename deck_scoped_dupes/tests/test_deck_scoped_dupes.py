@@ -112,6 +112,7 @@ def load_addon():
             saved.setdefault(name, sys.modules.get(name))
 
         aqt = types.ModuleType("aqt")
+        aqt.appVersion = "24.11.0"
         aqt.gui_hooks = SimpleNamespace(
             add_cards_did_init=[],
             add_cards_did_change_deck=[],

@@ -18,16 +18,17 @@ _WILDCARD_CHARS = ("*", "_")
 _CHUNK_SIZE = 900
 
 
-def _match_notes_by_id(col, note_ids: list[int], matcher) -> dict[int, bool]:
-    """Fetch raw note fields in batched SQL chunks and evaluate `matcher` once per note."""
-    match_by_note_id: dict[int, bool] = {}
+def _match_notes_by_id(col, note_ids: list[int], matcher) -> dict[int, str | None]:
+    """Keep only field zero for matches. None marks a rejected note."""
+    match_by_note_id: dict[int, str | None] = {}
     unique_nids = list(dict.fromkeys(note_ids))
     for i in range(0, len(unique_nids), _CHUNK_SIZE):
         chunk = unique_nids[i : i + _CHUNK_SIZE]
         id_list = ",".join(str(int(nid)) for nid in chunk)
         rows = col.db.all(f"select id, flds from notes where id in ({id_list})")
         for nid, flds in rows:
-            match_by_note_id[nid] = matcher(flds)
+            end = flds.find("\x1f")
+            match_by_note_id[nid] = (flds if end < 0 else flds[:end]) if matcher(flds) else None
     return match_by_note_id
 
 
@@ -46,6 +47,8 @@ def _map_cards_to_notes(col, card_ids: list[int]) -> dict[int, int]:
 def on_browser_did_search_filter(search_context) -> None:
     """Drop result rows whose note only matches inside HTML entities/tags."""
     try:
+        context = getattr(search_context, "__dict__", {})
+        context.pop("_anki_search_fronts", None)
         ids = search_context.ids
         if not ids:
             return
@@ -61,19 +64,19 @@ def on_browser_did_search_filter(search_context) -> None:
         matcher = make_real_match_checker(terms)
 
         if notes_mode:
-            match_by_note_id = _match_notes_by_id(col, ids, matcher)
-            kept = [item_id for item_id in ids if match_by_note_id.get(item_id, True)]
+            matches = _match_notes_by_id(col, ids, matcher)
         else:
-            card_to_note = _map_cards_to_notes(col, ids)
-            match_by_note_id = _match_notes_by_id(col, list(card_to_note.values()), matcher)
-            kept = [
-                item_id
-                for item_id in ids
-                if item_id not in card_to_note or match_by_note_id.get(card_to_note[item_id], True)
-            ]
+            cards = _map_cards_to_notes(col, ids)
+            notes = _match_notes_by_id(col, list(cards.values()), matcher)
+            matches = {cid: notes[nid] for cid, nid in cards.items() if nid in notes}
 
+        # Missing rows fail open. An empty first field can still match in the back.
+        kept = [item for item in ids if matches.get(item, "") is not None]
         if len(kept) != len(ids):
             search_context.ids = kept
+        # This SearchContext belongs to one synchronous browser_did_search dispatch.
+        fronts = {item: front for item, front in matches.items() if front is not None}
+        context["_anki_search_fronts"] = (col, notes_mode, search_context.search, fronts)
     except Exception as e:
         # Filtering is best-effort; never break the browser search.
         print(f"[hsm] search result filter error: {e}")

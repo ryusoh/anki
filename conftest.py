@@ -37,6 +37,7 @@ for _mod in [
 
 sys.modules['anki'] = MagicMock()
 sys.modules['anki.cards'] = MagicMock()
+sys.modules['anki.collection'] = MagicMock()
 sys.modules['anki.consts'] = MagicMock()
 sys.modules['anki.decks'] = MagicMock()
 sys.modules['anki.errors'] = MagicMock()

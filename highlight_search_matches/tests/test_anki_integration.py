@@ -141,3 +141,14 @@ def test_filter_no_changes_when_kept_equals_ids():
     original_ids = list(ctx.ids)
     on_browser_did_search_filter(ctx)
     assert ctx.ids == original_ids
+
+
+def test_search_handoff_contains_only_kept_fronts_by_result_id():
+    shared = _note(1, ["front", "BSP"])
+    ctx = _make_context("BSP", [11, 12, 22], {11: shared, 12: shared, 22: _note(2, ["&nbsp;"])})
+    on_browser_did_search_filter(ctx)
+    assert ctx.ids == [11, 12]
+    assert ctx._anki_search_fronts == (ctx.browser.col, False, "BSP", {11: "front", 12: "front"})
+    ctx.search = "B*"
+    on_browser_did_search_filter(ctx)
+    assert "_anki_search_fronts" not in vars(ctx)

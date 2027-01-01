@@ -75,6 +75,13 @@ The module runs once at startup, so registration happens at module scope.
   the mocked test suite cannot catch this; only launching Anki does. Ruff's
   `FA102` rule (enabled in `pyproject.toml`) blocks the annotation case in CI.
 
+- **Test manual Sync upgrades on Anki's Python version.** Start from the
+  previous add-on sources, retain the installed callbacks, then load the
+  edits through `sync_addon_reload`. On Python 3.9, adding or removing a
+  comprehension that captures a local variable can change the enclosing
+  function's `CO_NOFREE` flag. The reloader checks `co_flags` and can
+  defer that edit until restart even when the upgrade passes on Python 3.13.
+
 - **Hard-code Anki constants** (e.g. `LEECH_TAGONLY = 1`,
   `QUEUE_TYPE_SUSPENDED = -1`) rather than `from anki.consts import …`. The test
   harness mocks the `anki` package as a bare `MagicMock` with no real submodules,

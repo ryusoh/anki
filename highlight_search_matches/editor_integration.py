@@ -34,7 +34,7 @@ def on_editor_did_load_note(editor: Editor) -> None:
         query = _last_search_query
 
     terms = extract_search_terms(query)
-    if not terms:
+    if not terms and getattr(editor, "_hsm_active", False) is not True:
         return
 
     terms_json = json.dumps(terms)
@@ -43,9 +43,8 @@ def on_editor_did_load_note(editor: Editor) -> None:
     script = f"""
 (function() {{
     const terms = {terms_json};
-    if (!terms || terms.length === 0) return;
-    
-    // Cancel any in-flight retry loop from a previously selected note
+    window.__hsmCancel?.();
+    // A WebView open before Sync may still have the original retry timer.
     if (window.__hsmTimer) {{
         clearTimeout(window.__hsmTimer);
         window.__hsmTimer = null;
@@ -56,6 +55,8 @@ def on_editor_did_load_note(editor: Editor) -> None:
         CSS.highlights.delete('hsm');
     }}
     document.getElementById('hsm-style')?.remove();
+    if (!terms.length || !CSS.highlights) return;
+    const selector = '.rich-text-editable, .editing-area, anki-editable';
     
     const escapeRegex = (s) => s.replace(/[.*+?^${{}}()|[\\]\\\\]/g, '\\\\$&');
     // Group 1 consumes HTML entities so terms never match inside them
@@ -83,13 +84,8 @@ def on_editor_did_load_note(editor: Editor) -> None:
     }}
     
     function applyHighlights() {{
-        if (!CSS.highlights) {{
-            console.log('[hsm] CSS Highlights not supported');
-            return true;
-        }}
-        
         const allRanges = [];
-        document.querySelectorAll('.rich-text-editable, .editing-area, anki-editable').forEach(field => {{
+        document.querySelectorAll(selector).forEach(field => {{
             const root = field.shadowRoot || field;
             allRanges.push(...findRanges(root));
         }});
@@ -104,27 +100,51 @@ def on_editor_did_load_note(editor: Editor) -> None:
                 style.textContent = '::highlight(hsm) {{ background-color: rgba(0, 188, 212, 0.3); border-bottom: 2px solid #00bcd4; }}';
                 document.head.appendChild(style);
             }}
-            console.log('[hsm] Applied', allRanges.length, 'highlights');
             return true;
         }}
         return false;
     }}
     
-    // Retry until Svelte finishes rendering the note fields, then stop
-    let attempts = 0;
-    const tryHighlight = () => {{
+    // Svelte can mount or populate the fields after editor_did_load_note.
+    window.__hsmTimer = setTimeout(() => {{
         window.__hsmTimer = null;
         if (applyHighlights()) return;
-        if (attempts < 10) {{
-            attempts++;
-            window.__hsmTimer = setTimeout(tryHighlight, 200);
-        }}
-    }};
-    window.__hsmTimer = setTimeout(tryHighlight, 100);
+        const observer = new MutationObserver(records => {{
+            if (window.__hsmTimer) return;
+            const changed = records.some(record =>
+                record.target.getRootNode().host?.matches(selector) ||
+                record.target.parentElement?.closest(selector) ||
+                record.target.matches?.(selector) ||
+                [...record.addedNodes].some(n => n.matches?.(selector) || n.querySelector?.(selector))
+            );
+            if (!changed) return;
+            window.__hsmTimer = setTimeout(() => {{
+                window.__hsmTimer = null;
+                if (applyHighlights()) cancel();
+                else observeFields();
+            }}, 100);
+        }});
+        const observeFields = () => {{
+            const options = {{ childList: true, subtree: true, characterData: true }};
+            observer.observe(document.body, options);
+            document.querySelectorAll(selector).forEach(field => {{
+                if (field.shadowRoot) observer.observe(field.shadowRoot, options);
+            }});
+        }};
+        const cancel = window.__hsmCancel = () => {{
+            observer.disconnect();
+            clearTimeout(expiry);
+            clearTimeout(window.__hsmTimer);
+            window.__hsmTimer = window.__hsmCancel = null;
+        }};
+        const expiry = setTimeout(cancel, 2000);
+        observeFields();
+    }}, 100);
 }})();
 """
     try:
         editor.web.eval(script)
+        editor._hsm_active = bool(terms)
     except Exception as e:
         print(f"Error evaluating JS: {e}")
 

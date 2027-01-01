@@ -341,3 +341,92 @@ def test_casefold_index_refreshes_on_edits_and_moves(tmp_path):
             other.commit()
         assert core.find_deck_dupes(db, 0, "coffee", [5], True) == {30}
         assert core.find_deck_dupes(db, 0, "tea", [5], True) == set()
+
+
+def test_single_note_saves_keep_casefold_index_correct_without_a_deck_scan():
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    import deck_scoped_dupes as addon
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript("""
+            CREATE TABLE cards (nid, did);
+            CREATE TABLE notes (id INTEGER PRIMARY KEY, mid, flds);
+            CREATE TABLE col (mod);
+            INSERT INTO col VALUES (0);
+            INSERT INTO notes VALUES (1,10,'Straße'), (2,20,'STRASSE'), (3,30,'Tea');
+            INSERT INTO cards VALUES (1,5), (1,5), (2,5), (3,6);
+        """)
+        scans = []
+
+        def read(sql, *args):
+            scans.append(sql)
+            return conn.execute(sql, args).fetchall()
+
+        db = SimpleNamespace(all=read, first=lambda q, *args: conn.execute(q, args).fetchone())
+        col = SimpleNamespace(db=db)
+        changes = SimpleNamespace(note=True, card=False)
+
+        def save(_col, note, skip_undo_entry):
+            conn.execute("UPDATE notes SET flds=? WHERE id=?", (note.text, note.id))
+            conn.execute("UPDATE col SET mod=mod+1")
+            return changes
+
+        def edit(nid, text, update=save):
+            note = SimpleNamespace(id=nid, text=text)
+            assert addon._update_note(col, note, _old=update) is changes
+
+        def matches(text):
+            return core.find_deck_dupe_notes(db, 0, text, [5], True)
+
+        assert matches("strasse") == {1, 2}
+        edit(1, "Straße\x1fnew back")
+        edit(3, "STRASSE")
+        assert matches("STRASSE") == {1, 2}
+        edit(1, "<b>Tea</b>")
+        assert matches("straße") == {2}
+        assert matches("TEA") == {1}
+        assert len(scans) == 1
+
+        def interleaved(*args):
+            conn.execute("UPDATE notes SET flds='Coffee' WHERE id=2")
+            return save(*args)
+
+        edit(1, "cocoa", interleaved)
+        assert matches("coffee") == {2}
+        assert matches("tea") == set()
+        assert len(scans) == 2
+        conn.execute("UPDATE cards SET did=6 WHERE nid=1")
+        edit(2, "tea")
+        assert matches("cocoa") == set()
+        assert len(scans) == 3
+
+        changes.card = True
+        edit(2, "Mocha")
+        assert matches("mocha") == {2}
+        assert len(scans) == 4
+
+
+def test_cache_errors_do_not_fail_a_save_or_retry_a_failed_save():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import pytest
+
+    import deck_scoped_dupes as addon
+
+    db = SimpleNamespace(_deck_scoped_dupes_index=(((1, 1), frozenset({5})), {}))
+    col = SimpleNamespace(db=db)
+    note = SimpleNamespace(id=1)
+    db.first = Mock(side_effect=[(1, 1, 10, "Tea"), RuntimeError("db closed")])
+    result = SimpleNamespace(note=True, card=False)
+    save = Mock(return_value=result)
+    assert addon._update_note(col, note, True, _old=save) is result
+    save.assert_called_once_with(col, note, True)
+    assert db._deck_scoped_dupes_index is None
+    failed = Mock(side_effect=RuntimeError("save failed"))
+    with pytest.raises(RuntimeError, match="save failed"):
+        addon._update_note(col, note, _old=failed)
+    failed.assert_called_once_with(col, note, False)

@@ -37,7 +37,15 @@ def test_on_editor_did_load_note_no_terms():
         'highlight_search_matches.editor_integration.isinstance', return_value=True, create=True
     ):
         editor_int.on_editor_did_load_note(editor)
-    assert not editor.web.eval.called
+        editor.web.eval.assert_not_called()
+        editor.parentWindow.form.searchEdit.currentText.return_value = "needle"
+        editor_int.on_editor_did_load_note(editor)
+        editor.web.eval.reset_mock()
+        editor.parentWindow.form.searchEdit.currentText.return_value = ""
+        editor_int.on_editor_did_load_note(editor)
+        editor_int.on_editor_did_load_note(editor)
+    editor.web.eval.assert_called_once()
+    assert "const terms = []" in editor.web.eval.call_args.args[0]
 
 
 def test_on_editor_did_load_note_with_terms():
