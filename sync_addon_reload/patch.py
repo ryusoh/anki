@@ -5,6 +5,7 @@ import __future__
 
 import ast
 import builtins
+import gc
 import importlib
 import importlib.util
 import sys
@@ -18,7 +19,7 @@ from typing import Any
 from .overrides import Installed, Key, override_methods
 from .record_calls import check_callers
 from .records import Record, complete_records, has_record_methods, prepare_records, switch_parents
-from .registrations import Hook, register, startup_changes
+from .registrations import Hook, executing, register, startup_changes
 from .signatures import check_signature, default_expressions, live_defaults
 from .state import (
     Factory,
@@ -199,6 +200,38 @@ def _live_function(module: ModuleType, name: str) -> FunctionType:
     return function
 
 
+def _menu_setup(node: ast.FunctionDef) -> str:
+    """Only the body of the installed AwesomeTTS title callback can change."""
+    setup = copy(node)
+    setup.body = [
+        (
+            _header(stmt)
+            if isinstance(stmt, ast.FunctionDef) and stmt.name == "update_title_wrapper"
+            else stmt
+        )
+        for stmt in node.body
+    ]
+    return ast.dump(setup)
+
+
+def _title_callback(factory: FunctionType, replacement: CodeType) -> tuple[FunctionType, CodeType]:
+    # Anki's wrap() retains the nested function, not a reference to its factory.
+    old = _definition(factory.__code__, "update_title_wrapper")
+    new = _definition(replacement, "update_title_wrapper")
+    if old.co_freevars or new.co_freevars or old.co_flags != new.co_flags:
+        raise RestartRequired
+    matches = [
+        fn
+        for fn in gc.get_referrers(old)
+        if isinstance(fn, FunctionType)
+        and fn.__code__ is old
+        and fn.__globals__ is factory.__globals__
+    ]
+    if len(matches) != 1 or executing(matches[0]):
+        raise RestartRequired
+    return matches[0], new
+
+
 def _value(expr: ast.expr, scope: dict[str, Any], bindings: dict[Key, Any]) -> Any:
     """Read literal values and direct references without evaluating expressions."""
     if isinstance(expr, ast.Name):
@@ -345,6 +378,12 @@ class PackagePatch:
                 continue
             if name in startup_calls:
                 raise RestartRequired
+            if module.__name__ == "awesome_tts.awesometts" and name == "browser_menus":
+                if _menu_setup(previous) != _menu_setup(node):
+                    raise RestartRequired
+                factory = _live_function(module, name)
+                callback, body = _title_callback(factory, _definition(code, name))
+                self.codes[callback] = body
             if ast.dump(_header(previous)) != ast.dump(_header(node)):
                 if node.name.startswith("__") or getattr(node, "type_params", None):
                     raise RestartRequired

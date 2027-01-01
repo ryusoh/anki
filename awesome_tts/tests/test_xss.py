@@ -1,17 +1,8 @@
-import html
-import sys
 from unittest.mock import MagicMock, patch
-
-import aqt
-import pytest
 
 
 @patch('aqt.utils.showInfo')
 def test_configurator_account_info_xss_escaping(mock_showInfo):
-    sys.modules['aqt'] = MagicMock()
-    sys.modules['aqt.qt'] = MagicMock()
-    sys.modules['aqt.qt.QAction'] = type('QAction', (object,), {})
-    sys.modules['aqt.utils'] = MagicMock()
     from awesome_tts.awesometts.gui.configurator import Configurator
 
     mock_addon = MagicMock()

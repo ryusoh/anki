@@ -1,9 +1,45 @@
 import sys
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, call, patch
 
 import pytest
 
 import awesome_tts
+
+
+def test_browser_title_updates_only_the_audio_actions_without_walking_the_window(monkeypatch):
+    tts = awesome_tts.awesometts
+    hooks = Mock()
+    monkeypatch.setattr(tts, "anki", SimpleNamespace(hooks=hooks))
+    monkeypatch.setattr(tts, "aqt", SimpleNamespace(browser=SimpleNamespace(Browser=Mock())))
+    tts.browser_menus()
+    _, update, position = hooks.wrap.call_args.args
+    assert position == "before"
+
+    def window():
+        return SimpleNamespace(form=SimpleNamespace(menubar=Mock()), table=Mock())
+
+    browser = window()
+    add, remove = Mock(), Mock()
+    browser.form.menubar.findChildren.return_value = [add, remove]
+    for count in (0, 1, 10000, 0):
+        browser.table.len_selection.return_value = count
+        update(browser)
+
+    other = window()
+    other_action = Mock()
+    other.form.menubar.findChildren.return_value = [other_action]
+    other.table.len_selection.return_value = 1
+    update(other)
+    browser.form.menubar.findChildren.assert_called_once_with(tts.gui.Action)
+    for action in (add, remove):
+        assert action.setEnabled.call_args_list == [
+            call(False),
+            call(True),
+            call(True),
+            call(False),
+        ]
+    other_action.setEnabled.assert_called_once_with(True)
 
 
 def test_init_main_execution():
