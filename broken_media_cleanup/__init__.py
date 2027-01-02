@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from concurrent.futures import Future
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
@@ -15,12 +17,14 @@ from anki import collection  # type: ignore
 from aqt import gui_hooks, operations  # type: ignore
 from aqt.utils import showText, tooltip, tr  # type: ignore
 
-from .cleanup import Scan, scan
+from .cleanup import Scan, move_to_trash, scan
 from .duplicates import DuplicatePlan
 from .missing_media import ReferenceScan, find_references
 from .notes import clean_collection
 from .unused_media import Unused, find_unused
 
+_IDLE_MS = 3000
+_UNUSED_BATCH = 32
 _CHECKPOINT = "broken_media_cleanup_v1"
 _TITLE = "破損メディアの整理"
 _RESTORE = "復元するには自動整理を無効にし、「ツール」→「メディアをチェック」を開いてください。"
@@ -53,6 +57,28 @@ class Inventory:
     unused: Unused | None = None
 
 
+def _when_idle(mw: Any, stop: Event, run: Callable[[], None]) -> None:
+    if stop.is_set():
+        return
+    # A reviewer or an editor may still hold a card or unsaved note fields.
+    window = mw.app.activeWindow()
+    if mw.state == "review" or (window is not None and window is not mw):
+        mw.progress.single_shot(_IDLE_MS, lambda: _when_idle(mw, stop, run))
+    else:
+        run()
+
+
+def _move_unused_batch(col: Any, files: Scan, unused: Unused, stop: Event) -> None:
+    batch = Scan(files.folder, unused.cutoff)
+    for _ in range(_UNUSED_BATCH):
+        name, info = unused.files.popitem()
+        if name not in files.files:
+            batch.files[name] = info
+    moved = move_to_trash(batch, col.media.trash_files, stop)
+    files.unused.update(moved.files)
+    files.skipped += moved.skipped
+
+
 class Cleanup:
     def __init__(self) -> None:
         self.active = False
@@ -65,6 +91,7 @@ class Cleanup:
         self.manual = False
         self.running: Event | None = None
         self.last = ""
+        self.cache: dict[bytes, set[bytes]] = {}
 
     def setup_menu(self) -> None:
         menu = aqt.mw.form.menuTools.addMenu(_TITLE)
@@ -88,6 +115,7 @@ class Cleanup:
         self.paired = False
         self.active = self.syncing = self.pending = self.manual = False
         self.last = ""
+        self.cache = {}
 
     def _cancel(self) -> None:
         if self.running is not None:
@@ -173,7 +201,11 @@ class Cleanup:
             self.pending = False
             return
 
+        from .notes import _candidate_ids
+        from .snapshot import SnapshotChanged, snapshot
+
         col = mw.col
+        manual = self.manual
         folder = Path(col.media.dir())
         since = 0 if self.manual else mw.pm.profile.get(_CHECKPOINT, 0)
         stop = self.running = Event()
@@ -218,56 +250,126 @@ class Cleanup:
                 return
             confirmed = self.confirmed
             self.confirmed = None
-            if not confirmed or confirmed.col is not col:
-                apply(files, Inventory(), 0)
+            if not files.files and not confirmed:
+                finished(files)
                 return
-            synced_at = confirmed.synced_at
-            missing_enabled = _enabled("remove_references", "remove_missing_references")
-            unused_enabled = confirmed.paired and _enabled("trash_unused_media")
-            deduplicate = confirmed.paired and _enabled("remove_references", "deduplicate_media")
-            repeated = confirmed.paired and _enabled("remove_references", "deduplicate_references")
-            if not (missing_enabled or unused_enabled or deduplicate or repeated):
-                apply(files, Inventory(), 0)
+            if manual:
+                prepare(files, confirmed)
+            else:
+                # Give the user time to resume studying after Sync.
+                mw.progress.single_shot(
+                    _IDLE_MS, lambda: _when_idle(mw, stop, lambda: prepare(files, confirmed))
+                )
+
+        def prepare(files: Scan, confirmed: Confirmation | None, retries: int = 2) -> None:
+            if not current():
                 return
+            synced_at = confirmed.synced_at if confirmed and confirmed.col is col else 0
+            paired = bool(synced_at and confirmed and confirmed.paired)
+            missing = bool(synced_at and _enabled("remove_references", "remove_missing_references"))
+            unused = paired and _enabled("trash_unused_media")
+            dedup = paired and _enabled("remove_references", "deduplicate_media")
+            repeated = paired and _enabled("remove_references", "deduplicate_references")
+            settings = _config().copy()
+            damaged = bool(files.files and settings.get("remove_references", True) is True)
+            cache = self.cache.copy()
 
-            def discover() -> Inventory:
-                inventory = Inventory()
-                if missing_enabled or repeated:
-                    inventory.refs = find_references(
-                        col,
-                        folder,
-                        stop,
-                        synced_at=synced_at,
-                        check_missing=missing_enabled,
-                        check_repeated=repeated,
-                    )
-                if unused_enabled or deduplicate:
-                    inventory.unused = find_unused(
-                        col, folder, stop, synced_at=synced_at, deduplicate=deduplicate
-                    )
-                return inventory
+            def retry(error: Exception) -> None:
+                if not current():
+                    return
+                if isinstance(error, SnapshotChanged) and retries:
 
-            def discovered(done: Future[Inventory]) -> None:
+                    def again() -> None:
+                        prepare(files, confirmed, retries - 1)
+
+                    mw.progress.single_shot(_IDLE_MS, lambda: _when_idle(mw, stop, again))
+                else:
+                    failed(error)
+
+            def capture() -> tuple[str, int, list[dict]]:
+                if stop.is_set() or mw.col is not col:
+                    raise SnapshotChanged
+                mod = col.mod
+                models = deepcopy(col.models.all()) if unused or dedup else []
+                return col.path, mod, models
+
+            def captured(done: Future[tuple[str, int, list[dict]]]) -> None:
                 if not current():
                     return
                 try:
-                    inventory = done.result()
+                    path, mod, models = done.result()
                 except Exception as error:
-                    failed(error)
+                    retry(error)
                     return
-                if not _enabled("remove_references", "remove_missing_references"):
-                    inventory.refs.missing.clear()
-                if inventory.unused:
-                    if not unused_enabled or not _enabled("trash_unused_media"):
-                        inventory.unused.files.clear()
-                    if not _enabled("remove_references", "deduplicate_media"):
-                        inventory.unused.duplicate_plan = DuplicatePlan()
-                apply(files, inventory, synced_at)
 
-            mw.taskman.run_in_background(discover, discovered)
+                def discover() -> tuple[Inventory, set[int]]:
+                    inventory = Inventory()
+                    with snapshot(path, mod, models, stop) as view:
+                        if missing or repeated:
+                            inventory.refs = find_references(
+                                view,
+                                folder,
+                                stop,
+                                synced_at=synced_at,
+                                check_missing=missing,
+                                check_repeated=repeated,
+                                cache=cache,
+                            )
+                        if unused or dedup:
+                            inventory.unused = find_unused(
+                                view, folder, stop, synced_at=synced_at, deduplicate=dedup
+                            )
+                        ids = _candidate_ids(view, files, stop) if damaged else set()
+                    return inventory, ids
 
-        def apply(files: Scan, inventory: Inventory, synced_at: int) -> None:
+                def discovered(result: Future[tuple[Inventory, set[int]]]) -> None:
+                    if not current():
+                        return
+                    try:
+                        inventory, ids = result.result()
+                    except Exception as error:
+                        retry(error)
+                        return
+                    self.cache = cache
+
+                    def write() -> None:
+                        if not current():
+                            return
+                        if settings != _config():
+                            retry(SnapshotChanged())
+                            return
+                        apply(files, inventory, synced_at, ids, mod, retry)
+
+                    if manual:
+                        write()
+                    else:
+                        _when_idle(mw, stop, write)
+
+                mw.taskman.run_in_background(discover, discovered, uses_collection=False)
+
+            if damaged or missing or repeated or unused or dedup:
+                mw.taskman.run_in_background(capture, captured)
+            else:
+                apply(files, Inventory(), 0, set(), None, retry)
+
+        def apply(
+            files: Scan,
+            inventory: Inventory,
+            synced_at: int,
+            ids: set[int],
+            mod: int | None,
+            retry: Callable[[Exception], None],
+        ) -> None:
             unused = inventory.unused
+            if not _enabled("remove_references", "remove_missing_references"):
+                inventory.refs.missing.clear()
+            if not _enabled("remove_references", "deduplicate_references"):
+                inventory.refs.repeated = None
+            if unused:
+                if not _enabled("trash_unused_media"):
+                    unused.files.clear()
+                if not _enabled("remove_references", "deduplicate_media"):
+                    unused.duplicate_plan = DuplicatePlan()
             if (
                 not files.files
                 and not inventory.refs.missing
@@ -278,18 +380,25 @@ class Cleanup:
                     files.skipped += unused.skipped
                 finished(files)
                 return
-            config = _config()
+            config = _config().copy()
+            media_enabled = mw.pm.media_syncing_enabled()
             remove_refs = config.get("remove_references", True) is True
             tag_empty_notes = config.get("tag_empty_notes", True) is True
 
-            def commit(active: Any) -> Scan:
+            def commit(active: Any) -> Scan | None:
                 if active is not col or stop.is_set():
                     return Scan(folder, files.cutoff, changes=collection.OpChanges())
-                repeated = inventory.refs.repeated
-                if repeated is not None and not _enabled(
-                    "remove_references", "deduplicate_references"
+                if not manual and mw.state == "review":
+                    return None
+                if (
+                    (mod is not None and active.mod != mod)
+                    or config != _config()
+                    or (synced_at and media_enabled != mw.pm.media_syncing_enabled())
                 ):
-                    repeated = None
+                    raise SnapshotChanged
+                if not manual and unused and len(unused.files) > _UNUSED_BATCH:
+                    _move_unused_batch(active, files, unused, stop)
+                    return None
                 result = clean_collection(
                     col,
                     files,
@@ -297,18 +406,41 @@ class Cleanup:
                     remove_refs=remove_refs,
                     tag_empty_notes=tag_empty_notes,
                     missing=inventory.refs.missing,
-                    repeated=repeated,
+                    repeated=inventory.refs.repeated,
                     synced_at=synced_at,
                     unused=unused,
+                    damaged_ids=ids,
                 )
+                result.unused.update(files.unused)
                 if result.changes is None:
                     result.changes = collection.OpChanges()
                 return result
 
-            operation = operations.CollectionOp(parent=mw, op=commit)
-            operation.success(finished).failure(failed).run_in_background()
+            if manual:
+                operation = operations.CollectionOp(parent=mw, op=commit)
+                operation.success(finished).failure(retry).run_in_background()
+                return
 
-        # The file scan runs separately from serialized note reads and undoable updates.
+            def submit() -> None:
+                if current():
+                    operation = operations.QueryOp(parent=mw, op=commit, success=saved)
+                    operation.failure(retry).run_in_background()
+
+            def saved(result: Scan | None) -> None:
+                if result is None:
+                    # Leave room for deck selection and grading before another batch.
+                    mw.progress.single_shot(50, lambda: _when_idle(mw, stop, submit))
+                    return
+                try:
+                    finished(result)
+                finally:
+                    if mw.col is col:
+                        operations.on_op_finished(mw, result, None)
+
+            # QueryOp serializes the write without starting the application-modal
+            # progress timer. Notify the same undo and UI hooks as CollectionOp.
+            submit()
+
         mw.taskman.run_in_background(
             lambda: scan(folder, stop, since=since), scanned, uses_collection=False
         )

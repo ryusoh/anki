@@ -60,6 +60,7 @@ def clean_collection(
     repeated: set[int] | None = None,
     synced_at: int = 0,
     unused: Unused | None = None,
+    damaged_ids: set[int] | None = None,
 ) -> Scan:
     # Read and parse before moving anything. Replan from the original fields if a
     # file was skipped or arrived between discovery and the collection operation.
@@ -77,7 +78,9 @@ def clean_collection(
     repeat_ids = repeated or set()
     if remove_refs:
         synced_ids = missing.keys() | copies.notes.keys() | repeat_ids
-        for nid in sorted(_candidate_ids(col, files, stop) | synced_ids):
+        if damaged_ids is None:
+            damaged_ids = _candidate_ids(col, files, stop)
+        for nid in sorted(damaged_ids | synced_ids):
             if stop.is_set():
                 break
             try:
@@ -108,10 +111,15 @@ def clean_collection(
             result.unused = set(trashed.files)
             result.skipped += trashed.skipped
             redirects = copies.verified(files.folder, damaged | unused.files.keys())
-    if not planned or stop.is_set():
-        return result
-
     moved = set(result.files)
+    cancelled = stop.is_set()
+    if not planned or (cancelled and not moved):
+        return result
+    # A second Sync can cancel the scan after a confirmed move. Finish the
+    # matching reference edits before the queued Sync gets the collection.
+    if cancelled:
+        redirects = {}
+        repeated = None
     changed = []
     removed = set()
     saved = {}
@@ -119,7 +127,9 @@ def clean_collection(
     tagged = 0
     redirected: Counter[str] = Counter()
     for nid, note, fields, lost in planned:
-        still_missing = {name for name in lost if absent(files.folder, name)}
+        still_missing = (
+            set() if cancelled else {name for name in lost if absent(files.folder, name)}
+        )
         if moved != damaged or lost != still_missing:
             fields = [remove_references(field, moved | still_missing) for field in note.fields]
         if redirects and nid in copies.notes:
@@ -141,7 +151,7 @@ def clean_collection(
             note.fields[:] = fields
             removed.update(still_missing)
             changed.append(note)
-    if changed and not stop.is_set():
+    if changed and (moved or not stop.is_set()):
         result.changes = col.update_notes(changed)
         result.notes = len(changed)
         result.tagged = tagged

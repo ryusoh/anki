@@ -126,6 +126,24 @@ def _protect_references(
         first = rows[-1][0] + 1
 
 
+def _duplicate_finder(folder: Path, candidates: _Candidates, stop: Event) -> DuplicateFinder | None:
+    from .snapshot import SnapshotChanged, database_copy
+
+    index = folder.with_name(folder.name + ".db2")
+    try:
+        if not stat.S_ISREG(index.lstat().st_mode):
+            return None
+        # The constructor reads the index. Byte comparisons need the original files.
+        with database_copy(str(index), stop) as copied:
+            finder = DuplicateFinder(
+                copied.with_suffix(""), candidates.remaining, candidates.dynamic_extensions
+            )
+        finder.folder = folder
+        return finder
+    except (OSError, SnapshotChanged):
+        return None
+
+
 def find_unused(
     col: Any, folder: Path, stop: Event, *, synced_at: int, deduplicate: bool = False
 ) -> Unused:
@@ -154,9 +172,8 @@ def find_unused(
         except (OSError, UnicodeError):
             return result
     _protect_templates(col, candidates)
-    finder = None
-    if deduplicate:
-        finder = DuplicateFinder(folder, candidates.remaining, candidates.dynamic_extensions)
+    finder = _duplicate_finder(folder, candidates, stop) if deduplicate else None
+    if finder:
         candidates.tracked = set(finder.names)
     _protect_references(col, candidates, stop, finder)
     if finder and not stop.is_set():

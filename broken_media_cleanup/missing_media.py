@@ -49,10 +49,11 @@ class ReferenceScan:
 
 def _scan_field(
     text: str, folder: Path, present: set[str], check_missing: bool, check_repeated: bool
-) -> tuple[set[str], bool]:
+) -> tuple[set[str], bool, bool]:
     missing = set()
     seen: set[str] = set()
     repeated = False
+    checked_disk = False
     for match in _CANDIDATE.finditer(text):
         raw = normalize("NFC", unescape(match[1] or match[2] or match[3] or match[4]))
         # Sound tags use literal filenames. HTML URLs can encode special characters.
@@ -70,9 +71,46 @@ def _scan_field(
             or not is_media_name(name)
         ):
             continue
+        # A failed lookup or a file racing the directory scan must be retried.
+        checked_disk = True
         if absent(folder, name) and remove_references(text, {name}) != text:
             missing.add(name)
-    return missing, repeated
+    return missing, repeated, checked_disk
+
+
+def _scan_note(
+    result: ReferenceScan,
+    nid: int,
+    fields: str,
+    folder: Path,
+    present: set[str],
+    check_missing: bool,
+) -> bool:
+    """Only cache negatives determined entirely by the text and the directory listing."""
+    clean = True
+    for text in fields.split("\x1f"):
+        if not text:
+            continue
+        names, repeated, checked_disk = _scan_field(
+            text, folder, present, check_missing, result.repeated is not None
+        )
+        if names:
+            result.missing.setdefault(nid, set()).update(names)
+        if repeated and result.repeated is not None:
+            result.repeated.add(nid)
+        if checked_disk or repeated:
+            clean = False
+    return clean
+
+
+def _inventory_key(present: set[str], check_missing: bool, check_repeated: bool) -> bytes:
+    from hashlib import sha256
+
+    digest = sha256(bytes((check_missing, check_repeated)))
+    for name in sorted(present):
+        digest.update(os.fsencode(name))
+        digest.update(b"\x00")
+    return digest.digest()
 
 
 def find_references(
@@ -83,7 +121,10 @@ def find_references(
     synced_at: int,
     check_missing: bool = True,
     check_repeated: bool = False,
+    cache: dict[bytes, set[bytes]] | None = None,
 ) -> ReferenceScan:
+    from hashlib import sha256
+
     if stop.is_set():
         return ReferenceScan()
     if not stat.S_ISDIR(folder.lstat().st_mode):
@@ -93,6 +134,9 @@ def find_references(
     result = ReferenceScan(repeated=set() if check_repeated else None)
     if not check_missing and not present:
         return result
+    key = _inventory_key(present, check_missing, check_repeated) if cache is not None else b""
+    previous = cache.get(key, set()) if cache is not None else set()
+    clean: set[bytes] = set()
     last = 0
     while not stop.is_set():
         rows = col.db.all(
@@ -104,15 +148,19 @@ def find_references(
         for nid, fields in rows:
             if stop.is_set():
                 return ReferenceScan()
-            for text in fields.split("\x1f"):
-                if not text:
-                    continue
-                names, repeated = _scan_field(text, folder, present, check_missing, check_repeated)
-                if names:
-                    result.missing.setdefault(nid, set()).update(names)
-                if repeated and result.repeated is not None:
-                    result.repeated.add(nid)
+            # mod has second granularity. Hash the complete row, including field boundaries.
+            digest = sha256(fields.encode()).digest() if cache is not None else None
+            if digest in previous or _scan_note(
+                result, nid, fields, folder, present, check_missing
+            ):
+                if digest is not None:
+                    clean.add(digest)
         if len(rows) < _BATCH:
+            if stop.is_set():
+                return ReferenceScan()
+            if cache is not None:
+                cache.clear()
+                cache[key] = clean
             return result
         last = rows[-1][0]
     return ReferenceScan()

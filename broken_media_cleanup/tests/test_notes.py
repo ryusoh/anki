@@ -323,3 +323,22 @@ def test_prune_lines_in_same_save_only_for_confirmed_removals(collection):
         front,
         sound + "<br><span>[sound:arrived.mp3]</span>",
     ]
+
+
+def test_cancellation_after_a_move_removes_only_confirmed_references(collection):
+    col, folder, db = collection
+    for name in ("one.mp3", "two.mp3"):
+        (folder / name).touch()
+    db.execute("insert into notes values(1,'[sound:one.mp3][sound:two.mp3]')")
+    stop = Event()
+    move = col.media.trash_files.side_effect
+
+    def cancel(names):
+        move(names)
+        stop.set()
+
+    col.media.trash_files.side_effect = cancel
+    report = clean_collection(col, scan(folder, stop, cutoff=time.time() + 5), stop)
+    assert len(report.files) == 1
+    remaining = next(folder.iterdir()).name
+    assert col.update_notes.call_args.args[0][0].fields == [f"[sound:{remaining}]"]
