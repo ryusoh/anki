@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import time
 from concurrent.futures import Future
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -15,6 +16,19 @@ from broken_media_cleanup.cleanup import scan
 @pytest.fixture
 def app(monkeypatch, tmp_path):
     mw = Mock()
+    mw.state = "deckBrowser"
+    mw.app.activeWindow.return_value = None
+    mw.col.models.all.return_value = []
+    mw.col.mod = 100
+    mw.col.path = str(tmp_path / "collection.anki2")
+
+    def snapshot(path, mod, models, stop):
+        assert path == mw.col.path
+        return nullcontext(
+            SimpleNamespace(mod=mod, models=SimpleNamespace(all=lambda: models), db=mw.col.db)
+        )
+
+    monkeypatch.setattr("broken_media_cleanup.snapshot.snapshot", snapshot)
     folder = tmp_path / "collection.media"
     folder.mkdir()
     trash = tmp_path / "media.trash"
@@ -67,7 +81,19 @@ def app(monkeypatch, tmp_path):
         )
         return operation
 
-    monkeypatch.setattr(addon, "operations", SimpleNamespace(CollectionOp=collection_op))
+    monkeypatch.setattr(
+        addon,
+        "operations",
+        SimpleNamespace(
+            CollectionOp=Mock(side_effect=collection_op),
+            QueryOp=Mock(
+                side_effect=lambda parent, op, success: collection_op(parent=parent, op=op).success(
+                    success
+                )
+            ),
+            on_op_finished=Mock(),
+        ),
+    )
 
     def drain():
         while queue:
@@ -107,7 +133,7 @@ def test_each_toolbar_sync_checks_new_files_without_rechecking_old_ones(app, tmp
     cleanup.sync_started()
     cleanup.sync_finished()
     drain()
-    assert mw.taskman.run_in_background.call_count == 3
+    assert mw.taskman.run_in_background.call_count == 5
     mw.col.media.trash_files.assert_not_called()
     cleanup.show_last()
     assert "bad.mp3" in addon.showText.call_args.args[0]
@@ -115,7 +141,7 @@ def test_each_toolbar_sync_checks_new_files_without_rechecking_old_ones(app, tmp
     cleanup.sync_started()
     cleanup.sync_finished()
     drain()
-    assert mw.taskman.run_in_background.call_count == 3
+    assert mw.taskman.run_in_background.call_count == 5
 
 
 @pytest.mark.parametrize("interrupt", ["profile", "sync", "media", "disable"])
@@ -671,3 +697,147 @@ def test_repeat_cleanup_is_independent_and_requires_successful_paired_sync(unuse
         assert "重複した参照 1 件" in addon.showText.call_args.args[0]
     else:
         mw.col.update_notes.assert_not_called()
+
+
+def test_sync_inventory_does_not_hold_the_review_queue(unused, monkeypatch):
+    cleanup, mw, _, drain = unused
+    queued = mw.taskman.run_in_background.side_effect
+    lane = []
+    seen = []
+
+    def dispatch(task, done, uses_collection=True):
+        def run():
+            lane.append(uses_collection)
+            try:
+                return task()
+            finally:
+                lane.pop()
+
+        queued(run, done, uses_collection)
+
+    def probe(scan):
+        def run(view, *args, **kwargs):
+            seen.append((lane[-1], view is mw.col))
+            return scan(view, *args, **kwargs)
+
+        return run
+
+    mw.taskman.run_in_background.side_effect = dispatch
+    monkeypatch.setattr(addon, "find_references", probe(addon.find_references))
+    monkeypatch.setattr(addon, "find_unused", probe(addon.find_unused))
+    cleanup.sync_started()
+    finish_media(cleanup, mw)
+    cleanup.sync_finished()
+    cleanup.media_progress("同期が完了しました")
+    drain()
+    assert seen == [(False, False), (False, False)]
+    mw.col.media.trash_files.assert_called_once_with(["orphan.jpg"])
+
+
+@pytest.mark.parametrize("when", ["before_scan", "after_scan", "editor"])
+def test_automatic_cleanup_waits_for_review_or_editor_then_saves_without_modal(syncing, when):
+    cleanup, mw, queue, drain = syncing
+    addon.operations.QueryOp.reset_mock()
+    addon.operations.on_op_finished.reset_mock()
+    finish_media(cleanup, mw)
+    cleanup.media_progress("同期が完了しました")
+    if when == "after_scan":
+        # Resume reviewing just as the background worker returns its result.
+        while not mw.col.db.all.called:
+            queue.pop(0)()
+        assert addon.operations.QueryOp.called
+    if when == "editor":
+        mw.app.activeWindow.return_value = object()
+    else:
+        mw.state = "review"
+    for _ in range(6):
+        queue.pop(0)()
+    if when != "after_scan":
+        mw.col.db.all.assert_not_called()
+    mw.col.update_notes.assert_not_called()
+    assert cleanup.running is not None
+    mw.state = "deckBrowser"
+    mw.app.activeWindow.return_value = mw
+    drain()
+    assert cleanup.running is None
+    mw.col.update_notes.assert_called_once()
+    addon.operations.CollectionOp.assert_not_called()
+    addon.operations.on_op_finished.assert_called_once()
+    assert (
+        addon.operations.on_op_finished.call_args.args[1].changes
+        is mw.col.update_notes.return_value
+    )
+    assert cleanup.cache
+    cleanup.profile_closed()
+    assert not cleanup.cache
+
+
+def test_damage_candidates_only_read_from_snapshot(app, monkeypatch):
+    cleanup, mw, _, drain = app
+    mock_db = Mock()
+    mock_db.list.return_value = [1]
+    mw.col.get_note.return_value.fields = ["[sound:bad.mp3]", "answer"]
+    monkeypatch.setattr(
+        "broken_media_cleanup.snapshot.snapshot",
+        lambda *args: nullcontext(SimpleNamespace(db=mock_db)),
+    )
+    cleanup.profile_opened()
+    drain()
+    mock_db.list.assert_called_once()
+    mw.col.db.list.assert_not_called()
+    mw.col.update_notes.assert_called_once()
+    assert mw.col.get_note.return_value.fields == ["", "answer"]
+
+
+def test_interrupted_snapshot_is_retried_without_advancing_checkpoint(app, monkeypatch):
+    from broken_media_cleanup.snapshot import SnapshotChanged
+
+    cleanup, mw, _, drain = app
+    copies = Mock(side_effect=SnapshotChanged)
+    monkeypatch.setattr("broken_media_cleanup.snapshot.snapshot", copies)
+    cleanup.profile_opened()
+    drain()
+    assert copies.call_count == 3
+    assert not mw.pm.profile and cleanup.running is None
+    mw.col.media.trash_files.assert_not_called()
+
+
+def test_new_sync_cancels_delayed_automatic_cleanup(app):
+    cleanup, mw, queue, drain = app
+    mw.state = "review"
+    cleanup.profile_opened()
+    for _ in range(4):
+        queue.pop(0)()
+    cleanup.sync_started()
+    mw.state = "deckBrowser"
+    drain()
+    mw.col.media.trash_files.assert_not_called()
+    assert not mw.pm.profile
+    cleanup.sync_finished()
+    drain()
+    mw.col.media.trash_files.assert_called_once()
+
+
+def test_large_unused_cleanup_yields_the_collection_between_batches(unused):
+    cleanup, mw, queue, drain = unused
+    folder = addon.Path(mw.col.media.dir())
+    for i in range(140):
+        (folder / f"orphan-{i}.jpg").write_bytes(b"unused")
+    cleanup.sync_started()
+    finish_media(cleanup, mw)
+    cleanup.sync_finished()
+    cleanup.media_progress("同期が完了しました")
+    while queue and not mw.col.media.trash_files.called:
+        queue.pop(0)()
+    moved = mw.col.media.trash_files.call_count
+    assert 0 < moved < 141
+    mw.state = "review"
+    for _ in range(3):
+        queue.pop(0)()
+    assert mw.col.media.trash_files.call_count == moved
+    mw.state = "deckBrowser"
+    drain()
+    assert mw.col.media.trash_files.call_count == 141
+    assert "未使用メディア 141 件" in cleanup.last
+    assert (folder / "used.mp3").exists()
+    addon.operations.CollectionOp.assert_not_called()

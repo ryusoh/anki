@@ -268,3 +268,17 @@ def test_skip_if_a_reference_cannot_be_rewritten(pair):
     assert not report.duplicates
     col.media.trash_files.assert_not_called()
     assert (folder / "copy of saved.jpg").exists()
+
+
+def test_duplicate_inventory_opens_only_a_private_copy(pair, monkeypatch):
+    col, _, folder, _ = pair
+    original = sqlite3.connect
+    sources = []
+
+    def connect(path, **kwargs):
+        sources.append(path)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    assert discover(col, folder).duplicate_plan.redirects
+    assert sources and all(folder.parent.as_uri() not in path for path in sources)
